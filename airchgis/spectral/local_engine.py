@@ -52,14 +52,14 @@ def _nan_uniform(a, size):
         return num / den, den
 
 
-def local_z(a, radius_px):
+def local_z(a, radius_px, min_sd=0):
     size = int(2 * max(1, radius_px) + 1)
     mean, den = _nan_uniform(a, size)
     sq, _ = _nan_uniform(a * a, size)
     with np.errstate(invalid="ignore"):
         sd = np.sqrt(np.maximum(sq - mean * mean, 0))
     floor = np.nanmedian(sd[np.isfinite(sd)]) * 0.25 if np.isfinite(sd).any() else 0
-    z = (a - mean) / np.maximum(sd, max(floor, EPS))
+    z = (a - mean) / np.maximum(sd, max(floor, min_sd, EPS))
     z[(den < 0.3) | ~np.isfinite(a)] = np.nan
     return z
 

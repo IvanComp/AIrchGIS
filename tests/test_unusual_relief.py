@@ -367,3 +367,61 @@ class ThreeDTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _enclosure_site(seed, enclosure=True):
+    """A bullet-shaped ditch (220 x 110 m) with a gap, on a slope with no summit inside it, and a broken bank."""
+    from airchgis.ai import synthetic as sy_
+
+    dem, _, _ = sy_.terrain("easy", n=500, features=False, seed=seed)
+    yy, xx = np.mgrid[:500, :500].astype(float)
+    dem = dem + 0.08 * yy
+    t = np.arctan2((yy - 230) / 55, (xx - 250) / 110)
+    r = np.hypot((yy - 230) / 55, (xx - 250) / 110)
+    outline = (np.abs(r - 1) * 55 < 2.0) & ~((t > 2.4) & (t < 3.1))
+    if enclosure:
+        dem = dem - 0.6 * outline
+    return dem, outline
+
+
+class EnclosureTests(unittest.TestCase):
+    """Closed outlines of any convex shape, not only circles and not only around a summit."""
+
+    def test_bullet_shaped_enclosure_ranks_first_as_an_enclosure(self):
+        from scipy import ndimage
+
+        for seed in (0, 1, 2):
+            with self.subTest(seed=seed):
+                dem, outline = _enclosure_site(seed)
+                _, labels, areas, report = ur.unusual_relief(dem, 1.0, WIDTH)
+                self.assertEqual(areas[0]["kind"], "enclosure")
+                self.assertTrue((ndimage.binary_dilation(outline, iterations=6) & (labels == 1)).any())
+                self.assertGreaterEqual(areas[0]["coverage"], ur.ENCL_COVERAGE)
+                self.assertIn("enclosure", areas[0]["note"])
+                self.assertIn("1 enclosure", report["note"])
+
+    def test_no_enclosure_on_natural_terrain(self):
+        for kind in ("easy", "hard"):
+            for seed in range(4):
+                with self.subTest(kind=kind, seed=seed):
+                    dem, _, _ = sy.terrain(kind, features=False, seed=seed)
+                    self.assertEqual(ur.unusual_relief(dem, 1.0, WIDTH)[3]["n_enclosures"], 0)
+        dem, _ = _enclosure_site(0, enclosure=False)
+        self.assertEqual(ur.unusual_relief(dem, 1.0, WIDTH)[3]["n_areas"], 0)
+
+    def test_pieces_of_one_broken_line_are_listed_once(self):
+        from scipy import ndimage
+
+        for seed in (1, 2):
+            with self.subTest(seed=seed):
+                dem, _, _ = sy.terrain("easy", n=500, features=False, seed=seed)
+                yy, xx = np.mgrid[:500, :500].astype(float)
+                bank = (np.abs(yy - 250 - 0.1 * (xx - 250)) < 3) & (xx > 50) & (xx < 450) & ((xx % 70) > 8)
+                dem = dem + 0.6 * ndimage.gaussian_filter(bank.astype(float), 1)
+                _, labels, areas, _ = ur.unusual_relief(dem, 1.0, WIDTH)
+                grown = ndimage.binary_dilation(bank, iterations=6)
+                on = [a for a in areas if (grown & (labels == a["id"])).any()]
+                self.assertEqual(len(on), 1)
+                self.assertEqual(on[0]["kind"], "straight line")
+                self.assertGreater(on[0]["parts"], 1)
+                self.assertIn("pieces", on[0]["note"])

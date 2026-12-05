@@ -7,6 +7,7 @@
 <link href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css" rel="stylesheet">
 <link href="detectorlab_map.css" rel="stylesheet">
 <link href="workbench.css" rel="stylesheet">
+<link href="roman_roads.css" rel="stylesheet">
 <link href="rvt_workspace.css" rel="stylesheet">
 </head>
 <body>
@@ -30,9 +31,43 @@
         <p class="wb-site-terrain"></p>
         <div class="wb-site-references"></div>
       </details>
+      <details class="wb-processing">
+        <summary><span>DTM Processing</span><span class="wb-layers-chevron" aria-hidden="true">›</span></summary>
+        <div class="wb-processing-tools">
+          <button type="button" class="wb-run secondary" data-act="draw-crop" disabled>Draw crop polygon</button>
+          <div class="wb-crop-actions" hidden>
+            <p role="status">Click the map to place at least three points.</p>
+            <button type="button" class="wb-run secondary" data-act="undo-crop" disabled>Undo point</button>
+            <button type="button" class="wb-run secondary" data-act="cancel-crop">Cancel</button>
+            <button type="button" class="wb-run" data-act="apply-crop" disabled>Apply crop</button>
+          </div>
+          <button type="button" class="wb-run secondary" data-act="destripe" title="Removes regular parallel lines left by the source grid; real terrain features are kept">Remove stripes</button>
+        </div>
+      </details>
       <details class="wb-layers" open>
         <summary><span>Layers</span><span class="wb-layers-chevron" aria-hidden="true">›</span></summary>
-        <div class="layer-cards"></div>
+        <div class="layer-cards">
+          <div class="exact-layer-card roman-roads-card">
+            <div class="exact-layer-top">
+              <span class="roman-roads-name">╬ <b>Roman roads</b>
+                <button type="button" class="layer-info" aria-label="Roman road data sources" aria-controls="roman-roads-credit" aria-expanded="false">i</button>
+              </span>
+              <button class="road-expand" type="button" aria-label="Roman road list" aria-controls="roman-roads-options" aria-expanded="false">›</button>
+              <label class="exact-switch"><input class="roman-roads-toggle" type="checkbox" aria-label="Show Roman roads" checked disabled><em></em></label>
+            </div>
+            <p id="roman-roads-credit" class="roman-roads-credit" hidden>
+              <a href="https://www.itiner-e.org/" target="_blank" rel="noopener">Itiner-e</a> ·
+              <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a> · © chc.au.dk<br>
+              <a href="https://github.com/AWMC/geodata" target="_blank" rel="noopener">AWMC / Barrington Atlas</a> ·
+              <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL 1.0</a>
+            </p>
+            <output class="roman-roads-count" aria-live="polite">Loading Roman road data…</output>
+            <div id="roman-roads-options" class="roman-roads-options" hidden>
+              <input class="roman-roads-search" type="search" placeholder="Search for a road…" aria-label="Search for a Roman road">
+              <div class="roman-roads-list" role="group" aria-label="Available Roman roads"></div>
+            </div>
+          </div>
+        </div>
       </details>
       <details class="wb-toolbox" open>
         <summary><span>Visualization tools</span><span class="wb-layers-chevron" aria-hidden="true">›</span></summary>
@@ -48,6 +83,54 @@
     <div class="wb-modal-header"><h3 id="wb-3d-title">3D Analysis</h3><button type="button" class="wb-modal-close" title="Close 3D Analysis" aria-label="Close 3D Analysis">×</button></div>
     <div class="wb-modal-content">
       <iframe title="3D terrain viewer"></iframe>
+      <div class="crop-marks-surface" hidden><div id="cropMarksMap" aria-label="Crop Marks map"></div></div>
+      <section class="crop-marks-panel" aria-label="Crop mark analysis" hidden>
+        <form class="crop-marks-location">
+          <label for="crop-marks-coordinates">Latitude, longitude</label>
+          <div><input id="crop-marks-coordinates" placeholder="43.262637, 13.234761"><button type="submit">Go</button></div>
+          <button type="button" data-crop="rocchetta">Go to Rocchetta</button>
+        </form>
+        <div class="crop-marks-row">
+          <button type="button" data-crop="draw">Draw field</button>
+          <button type="button" data-crop="tilt" aria-pressed="false">3D terrain</button>
+        </div>
+        <div class="crop-marks-drawing" hidden>
+          <p role="status"></p>
+          <div class="crop-marks-row">
+            <button type="button" data-crop="undo">Undo</button>
+            <button type="button" data-crop="cancel">Cancel</button>
+            <button type="button" data-crop="use">Use field</button>
+          </div>
+        </div>
+        <div class="crop-marks-inputs">
+          <p class="crop-marks-map-source" aria-live="polite">Reference map · draw the field here</p>
+          <label><input type="checkbox" data-crop="archive" checked> Include available AGEA imagery</label>
+          <button type="button" data-crop="upload">Add images</button>
+          <details class="crop-marks-files" hidden>
+            <summary>Added images</summary>
+            <div class="crop-marks-uploads"></div>
+          </details>
+          <button type="button" class="crop-marks-primary" data-crop="analyse" disabled>Find crop marks</button>
+        </div>
+        <section class="crop-marks-registration" aria-label="Place photo" hidden>
+          <p role="status"></p>
+          <div class="crop-marks-photo"><img alt="Photo to align with the map"></div>
+          <div class="crop-marks-row">
+            <button type="button" data-crop="undo-point">Undo</button>
+            <button type="button" data-crop="cancel-placement">Cancel</button>
+            <button type="button" data-crop="place">Place photo</button>
+          </div>
+        </section>
+        <p class="crop-marks-notice" role="status"></p>
+        <section class="crop-marks-result" aria-label="Crop mark results" hidden>
+          <label for="crop-marks-date">Imagery</label>
+          <select id="crop-marks-date"></select>
+          <p class="crop-marks-source"></p>
+          <label><input type="checkbox" data-crop="outlines" checked> Show trace outlines</label>
+          <div class="crop-marks-candidates"></div>
+          <ul class="crop-marks-notes"></ul>
+        </section>
+      </section>
       <div class="wb-3d-toolbar" aria-label="3D display controls"></div>
       <div class="wb-3d-message wb-message" hidden></div>
       <div class="wb-3d-busy" role="status" hidden>Preparing export…</div>
@@ -57,6 +140,8 @@
 <div class="toast" role="status"></div>
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
 <script src="rvt_workspace.js"></script>
+<script src="roman_roads.js"></script>
+<script src="crop_marks.js"></script>
 <script src="workbench.js"></script>
 </body>
 </html>

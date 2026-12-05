@@ -28,6 +28,55 @@ class WorkbenchTests(unittest.TestCase):
         kw.setdefault("nonce", f"n{len(kw)}{kw.get('action')}")
         return workbench.handle_event(self.wb, kw, compute=lambda m, v: (np.asarray(self.wb.dem) * 0 + 1.0 + np.random.rand(*self.wb.dem.shape), None))
 
+    def test_remove_stripes_replaces_terrain_once(self):
+        yy, xx = np.mgrid[:self.wb.dem.shape[0], :self.wb.dem.shape[1]]
+        self.wb.dem = self.wb.dem + 0.3 * np.sin(2 * np.pi * yy / 6.0).astype(np.float32)
+        self.wb.src_path = None
+        striped = self.wb.dem.copy()
+        self.ev(action="destripe_terrain")
+        self.assertEqual(self.wb.message_level, "info", self.wb.message)
+        self.assertTrue(self.wb.destriped)
+        self.assertTrue(self.wb.layers)
+        self.assertEqual(self.wb.dem.shape, striped.shape)
+        np.testing.assert_array_equal(np.isnan(self.wb.dem), np.isnan(striped))
+        self.assertGreater(np.nanmax(np.abs(self.wb.dem - striped)), 0.05)
+        self.assertTrue(self.wb.map_args([])["destriped"])
+        self.assertEqual(self.wb.prep_view()["steps"][-1]["step"], "destripe")
+        cleaned = self.wb.dem.copy()
+        self.ev(action="prepare", fill_voids=False)
+        np.testing.assert_array_equal(self.wb.dem, cleaned)
+        self.ev(action="destripe_terrain")
+        self.assertEqual(self.wb.message_level, "error")
+        np.testing.assert_array_equal(self.wb.dem, cleaned)
+
+    def test_polygon_crop_updates_terrain(self):
+        from rasterio.warp import transform
+
+        from airchgis.rvt_api import RVTWorkspace
+
+        original = self.wb.dem
+        self.wb.rvt_workspace = RVTWorkspace(self.wb, Path(self.tmp.name) / "rvt")
+        self.wb.rvt_workspace.add("Saved original terrain", original, "original")
+        lon, lat = transform(self.wb.crs, "EPSG:4326", [350020, 350070, 350020], [4800140, 4800140, 4800090])
+        self.ev(action="crop_terrain", vertices=[list(p) for p in zip(lon, lat)])
+        self.assertEqual(self.wb.message_level, "info", self.wb.message)
+        self.assertLess(self.wb.dem.size, original.size)
+        self.assertTrue(np.isfinite(self.wb.dem).any())
+        self.assertTrue(np.isnan(self.wb.dem[-4:, -4:]).all())
+        self.assertTrue(self.wb.layers)
+        self.assertEqual(self.wb.log.steps[-2].tool, "clip_raster_to_aoi")
+        self.assertIsNone(self.wb.download)
+        np.testing.assert_array_equal(self.wb.rvt_workspace.active_dem, self.wb.dem)
+        self.assertIn("original", self.wb.rvt_workspace.items)
+
+        cropped = self.wb.dem.copy()
+        self.ev(action="crop_terrain", vertices=[[1, 1], [2, 1], [1, 2]])
+        self.assertEqual(self.wb.message_level, "error")
+        np.testing.assert_array_equal(self.wb.dem, cropped)
+
+        self.ev(action="prepare", fill_voids=False)
+        np.testing.assert_array_equal(self.wb.dem, cropped)
+
     def test_best_view_adds_after_and_before_layers_and_details(self):
         self.ev(action="best_view", width=4)
         ids = [l["id"] for l in self.wb.layers]
@@ -107,16 +156,18 @@ class WorkbenchTests(unittest.TestCase):
 
 
 class ComponentFilesTests(unittest.TestCase):
-    def test_component_assets_exist_and_have_no_historical_layers(self):
+    def test_component_assets_include_roman_roads(self):
         from airchgis.map.workbench_component import COMPONENT_DIR
 
-        for name in ("index.html", "workbench.js", "workbench.css", "detectorlab_map.css"):
-            self.assertTrue((COMPONENT_DIR / name).exists(), name)
+        for name in ("index.html", "workbench.js", "workbench.css", "detectorlab_map.css",
+                     "roman_roads.js", "roman_roads.css", "roman-roads/itiner-e-central-italy.geojson",
+                     "roman-roads/awmc-central-italy-named-roads.geojson"):
+            self.assertTrue((COMPONENT_DIR / name).is_file(), name)
         js = (COMPONENT_DIR / "workbench.js").read_text()
         self.assertIn("streamlit:componentReady", js)
         self.assertIn("streamlit:setComponentValue", js)
-        for word in ("roman", "Itiner", "historical-italy"):
-            self.assertNotIn(word, js.lower() if word == "roman" else js)
+        self.assertIn("initRomanRoads(map,", js)
+        self.assertNotIn("historical-italy", js)
 
 
 if __name__ == "__main__":

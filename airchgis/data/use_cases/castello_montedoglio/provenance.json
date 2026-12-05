@@ -7,7 +7,7 @@
     "toscana_140_D43581206_0101_DTM.tiff"
   ],
   "tile_selection_csv": "idSessione;canale;prodotto;layer;fid;tavola;regione;contratto;orientation\r\n0e5829e9b5944148a2b292640491cece;PST2;LIDAR_2014;dtm_1x1;153803;D43581205_0101;Toscana;140;\r\n0e5829e9b5944148a2b292640491cece;PST2;LIDAR_2014;dtm_1x1;153804;D43581206_0101;Toscana;140;\r\n",
-  "source_metadata_note": "Uno o pi\u00f9 metadati richiesti non sono disponibili.\n- URN: urn:li:dataset:(urn:li:dataPlatform:postgres,gis.pst.toscana_griglia_1x1_dtm,PROD)@sim_catalog - errore: DAB ha restituito HTTP 403 - risposta: <html>  <head>     <meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1252\">      <title>Fortinet Secure DNS Service Portal</title> </head>  <body>     <center>         <h2>Web Page Blocked!</h2>         You have tried to access a web page which belongs to a category that is blocked\n",
+  "source_metadata_note": "Uno o più metadati richiesti non sono disponibili.\n- URN: urn:li:dataset:(urn:li:dataPlatform:postgres,gis.pst.toscana_griglia_1x1_dtm,PROD)@sim_catalog - errore: DAB ha restituito HTTP 403 - risposta: <html>  <head>     <meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1252\">      <title>Fortinet Secure DNS Service Portal</title> </head>  <body>     <center>         <h2>Web Page Blocked!</h2>         You have tried to access a web page which belongs to a category that is blocked\n",
   "license": "Not specified in supplied archive",
   "crs": "EPSG:4326",
   "resolution_degrees": [
@@ -18,6 +18,7 @@
     1000,
     2000
   ],
-  "processing": "Native grid retained; adjacent tiles mosaicked without resampling; original NoData retained; lossless compression. Reprojected to metric coordinates by the app on load.",
-  "sha256": "dafb0dff880b5e05acc9789edb7c0dc48c9a2ed9af957a249bc87e4b6853399d"
+  "processing": "Native grid retained; adjacent tiles mosaicked without resampling; original NoData retained; lossless compression. Reprojected to metric coordinates by the app on load. Regular stripes from the source grid removed with the app's Fourier destripe filter (airchgis/terrain/destripe.py); 99% of cells changed by less than 16 cm.",
+  "sha256": "575511e6da95706aea86009a37831852ee4e65f4c5a69c906b81b88f907b6a04",
+  "sha256_before_destripe": "dafb0dff880b5e05acc9789edb7c0dc48c9a2ed9af957a249bc87e4b6853399d"
 }

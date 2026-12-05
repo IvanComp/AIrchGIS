@@ -1,0 +1,117 @@
+.layer-cards .roman-roads-card .exact-layer-top {
+  grid-template-columns: minmax(0, 1fr) 24px 28px;
+}
+.roman-roads-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: #ecd59f;
+}
+.roman-roads-name b {
+  font-size: 11px;
+  font-weight: 500;
+}
+.roman-roads-count, .roman-roads-credit {
+  display: block;
+  margin: 7px 0 0;
+  color: #bca987;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.roman-roads-credit a, .roman-road-popup a { color: #f0bd59; }
+.roman-roads-options {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(228,191,107,.18);
+}
+.roman-roads-options[hidden], .roman-roads-credit[hidden], .roman-roads-list label[hidden] { display: none; }
+.road-expand {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #e4bf6b;
+  font-size: 20px;
+}
+.roman-roads-search {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #6e5334;
+  border-radius: 6px;
+  background: #21150e;
+  color: #fff8e8;
+  font-size: 11px;
+}
+.roman-roads-list {
+  max-height: 205px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #b78039 #2e1f15;
+}
+.roman-roads-list label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #ddceb8;
+  font-size: 10px;
+}
+.roman-roads-list label.selected {
+  border-color: #f0c96f;
+  background: rgba(240,201,111,.12);
+}
+.roman-roads-list input { accent-color: #d69d44; }
+.roman-roads-list i {
+  width: 18px;
+  height: 3px;
+  flex: 0 0 auto;
+  border-radius: 2px;
+  background: var(--road);
+}
+.roman-roads-list small {
+  margin-left: auto;
+  padding: 1px 4px;
+  border: 1px solid rgba(228,191,107,.28);
+  border-radius: 4px;
+  color: #c5af89;
+  font-size: 8px;
+}
+.roman-roads-card .exact-switch input {
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  pointer-events: auto;
+}
+.roman-roads-card .exact-switch input:focus-visible + em { outline: 2px solid #ffe9a8; }
+.maplibregl-popup-content:has(.roman-road-popup) {
+  border: 1px solid #b88942;
+  border-radius: 8px;
+  background: #24170f;
+  color: #fff7e4;
+}
+.roman-road-popup h4 {
+  margin: 0 14px 8px 0;
+  padding-left: 8px;
+  border-left: 4px solid var(--road-color);
+  color: #fff0c4;
+  font: 600 13px/1.35 Cinzel, serif;
+}
+.roman-road-popup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  font-size: 10px;
+}
+.roman-road-popup dt { color: #c0aa87; }
+.roman-road-popup dd { margin: 0; }
+.roman-road-popup small { display: block; margin-top: 6px; }

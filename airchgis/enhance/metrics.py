@@ -12,14 +12,13 @@ def finite_fill(a, value=None):
 
     a = np.asarray(a, dtype=np.float64)
     mask = ~np.isfinite(a)
+    if not mask.any():
+        return a.copy(), mask
+    if value is None and not mask.all():
+        idx = ndimage.distance_transform_edt(mask, return_distances=False, return_indices=True)
+        return a[idx[0], idx[1]], mask
     out = a.copy()
-    if mask.any():
-        if value is None and (~mask).any():
-
-            idx = ndimage.distance_transform_edt(mask, return_distances=False, return_indices=True)
-            out = a[idx[0], idx[1]]
-        else:
-            out[mask] = value or 0.0
+    out[mask] = value or 0.0
     return out, mask
 
 

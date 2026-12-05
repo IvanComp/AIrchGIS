@@ -51,7 +51,10 @@ def render_rvt_web():
     init_rvt_state()
     wb = st.session_state.get("as_wb")
     if wb is None:
-        render_start_page()
+        if st.session_state.get("as_crop_marks_only"):
+            render_crop_marks_view()
+        else:
+            render_start_page()
     else:
         core = load_rvt_core()
         if "as_rvt_place" not in st.session_state:
@@ -115,11 +118,14 @@ def render_start_page():
         with st.spinner("Preparing the terrain..."):
             handle_event(wb, {"action": "prepare", "fill_voids": True, "cell_m": 0.0, "nonce": "initial-prepare"}, core=core)
         st.session_state.as_wb = wb
-        st.session_state.as_wb_data = data
+        st.session_state.as_rvt_data = None
+        st.session_state.as_rvt_data_sig = None
         st.rerun()
 
 
 def workbench_tools(core):
+    from airchgis.spectral.crop_marks import PROFILE
+
     views = []
     methods = available_methods(core)
     methods = [m for m in methods if m != "Raw"] + (["Raw"] if "Raw" in methods else [])
@@ -141,7 +147,71 @@ def workbench_tools(core):
     }
     profiles = [{"id": key, "name": core.CLOUD_PREPROCESS_PROFILES[key]["label"], "description": description}
                 for key, description in descriptions.items() if key in core.CLOUD_PREPROCESS_PROFILES]
-    return {"views": views, "cloud_profiles": profiles}
+    return {"views": views, "cloud_profiles": [*profiles, PROFILE]}
+
+
+def crop_marks_workspace():
+    from airchgis.spectral.crop_marks import CropMarksWorkspace
+
+    if "as_crop_marks_workspace" not in st.session_state:
+        st.session_state.as_crop_marks_workspace = CropMarksWorkspace()
+    return st.session_state.as_crop_marks_workspace
+
+
+def render_crop_image_upload(workspace):
+    if not st.session_state.get("as_crop_marks_upload"):
+        return
+
+    def close():
+        st.session_state.as_crop_marks_upload = False
+
+    @st.dialog("Add images to Crop Marks", on_dismiss=close)
+    def upload():
+        from rasterio.errors import RasterioError
+
+        files = st.file_uploader("GeoTIFF, JP2, JPG or PNG", type=["tif", "tiff", "jp2", "jpg", "jpeg", "png"],
+                                 accept_multiple_files=True, key="as_crop_marks_files")
+        if st.button("Add images", type="primary", disabled=not files):
+            errors = []
+            for file in files:
+                try:
+                    workspace.add(file.name, file.getbuffer())
+                except (ValueError, OSError, RasterioError) as exc:
+                    errors.append(f"{file.name}: {exc}")
+            workspace.notice, workspace.error = " ".join(errors), bool(errors)
+            close()
+            st.rerun()
+
+    upload()
+
+
+def handle_crop_marks_event(workspace, event):
+    if not event or not str(event.get("action", "")).startswith("crop_marks_"):
+        return False
+    if event.get("nonce") != workspace.done:
+        if event["action"] == "crop_marks_upload":
+            workspace.done = event["nonce"]
+            st.session_state.as_crop_marks_upload = True
+        else:
+            with st.spinner("Working on the selected field…"):
+                workspace.handle(event)
+        st.rerun()
+    return True
+
+
+def render_crop_marks_view():
+    from airchgis.map.workbench_component import map_workbench
+    from airchgis.spectral.crop_marks import PROFILE
+
+    if st.button("Back to terrain", key="as_leave_crop_marks"):
+        st.session_state.as_crop_marks_only = False
+        st.rerun()
+    workspace = crop_marks_workspace()
+    event = map_workbench({"crop_marks_only": True, "cloud_key": PROFILE["id"],
+                           "tools": {"cloud_profiles": [PROFILE]}, "crop_marks": workspace.snapshot(),
+                           "done_nonce": workspace.done}, key="as_crop_marks_map")
+    render_crop_image_upload(workspace)
+    handle_crop_marks_event(workspace, event)
 
 
 def relief_params(method, value):
@@ -160,8 +230,10 @@ def render_workbench(core, wb):
     from airchgis.map.workbench_component import map_workbench
     from airchgis.workbench import handle_event
 
-    data = st.session_state.get("as_wb_data")
+    st.session_state.pop("as_wb_data", None)
+    crop = crop_marks_workspace()
     args = wb.map_args(workbench_tools(core))
+    args.update(crop_marks=crop.snapshot(), crop_marks_nonce=crop.done)
     args["use_case"] = getattr(wb, "use_case", None)
     args["basemap"] = satellite_template(core, "Current")
     nav_event = st.session_state.pop("as_wb_nav_event", None)
@@ -169,9 +241,12 @@ def render_workbench(core, wb):
     if open_from_map:
         args["open3d_request"] = nav_event["nonce"]
     event = map_workbench(args, key="as_map_workbench", height=780)
+    render_crop_image_upload(crop)
     if open_from_map:
         return
     event = nav_event or event
+    if handle_crop_marks_event(crop, event):
+        return
     if not event or event.get("nonce") == st.session_state.get("as_wb_last_nonce"):
         return
     st.session_state.as_wb_last_nonce = event.get("nonce")
@@ -194,12 +269,11 @@ def render_workbench(core, wb):
         prev = getattr(wb, "ai3d", None) or {}
         wb.ai3d = {"show": bool(event.get("ai_show", prev.get("show", True))),
                    "adaptive_ve": False}
-        html_path, _las, _meta = build_3d_cloud(core, terrain, {"source_mode": "Upload", "source_payload": {}}, cloud_key,
-                                                ai=getattr(wb, "ai_result", None), show_ai=wb.ai3d["show"],
-                                                adaptive_ve=wb.ai3d["adaptive_ve"])
+        html_path, _, _ = build_3d_cloud(core, terrain, {"source_mode": "Upload", "source_payload": {}}, cloud_key,
+                                         ai=getattr(wb, "ai_result", None), show_ai=wb.ai3d["show"],
+                                         adaptive_ve=wb.ai3d["adaptive_ve"], include_las=False)
         html = Path(html_path).read_text(encoding="utf-8")
         Path(html_path).unlink(missing_ok=True)
-        Path(_las).unlink(missing_ok=True)
         capture = (Path(__file__).with_name("terrain") / "viewer_capture.js").read_text(encoding="utf-8")
         html = html.replace("      renderer.render(scene, camera);", "      renderInteractive();")
         html = html.replace("    function animate() {", capture + "\n    function animate() {", 1)
@@ -212,7 +286,7 @@ def render_workbench(core, wb):
     with st.spinner("Working..."):
         result = handle_event(wb, event, compute=compute, core=core, view3d=view3d)
     if result == "reload":
-        for k in ("as_wb", "as_wb_data", "as_rvt_data", "as_rvt_data_sig", "as_rvt_generated_dtm"):
+        for k in ("as_wb", "as_rvt_data", "as_rvt_data_sig", "as_rvt_generated_dtm"):
             st.session_state[k] = None
         for k in list(st.session_state.keys()):
             if str(k).startswith("_as_uploaded_"):
@@ -1243,22 +1317,25 @@ def render_research_export(data, params):
                                key="as_rvt_export3d_dl")
 
 
-def build_3d_cloud(core, data, params, cloud_key, ai=None, show_ai=False, adaptive_ve=False):
+def build_3d_cloud(core, data, params, cloud_key, ai=None, show_ai=False, adaptive_ve=False, *, include_las=True):
     dtm, profile, crs = current_loaded_dtm_surface(data)
     out_dir = RVT_OUTPUT_DIR / "3d_cloud"
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{current_place_label(params)}__3DCloud__{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    las_path = out_dir / f"{stem}.las"
     html_path = out_dir / f"{stem}__{cloud_key}.html"
-    las_meta = core.export_lads_las(
-        dtm,
-        profile,
-        crs,
-        las_path,
-        target_crs=core.LADS_TARGET_CRS,
-        cloud_preprocess_key="original",
-        max_points=WEB_3D_LAS_MAX_POINTS,
-    )
+    las_path = None
+    las_meta = {}
+    if include_las:
+        las_path = out_dir / f"{stem}.las"
+        las_meta = core.export_lads_las(
+            dtm,
+            profile,
+            crs,
+            las_path,
+            target_crs=core.LADS_TARGET_CRS,
+            cloud_preprocess_key="original",
+            max_points=WEB_3D_LAS_MAX_POINTS,
+        )
     terrain_grid = core.build_browser_terrain_grid(
         dtm,
         profile,
@@ -1281,7 +1358,7 @@ def build_3d_cloud(core, data, params, cloud_key, ai=None, show_ai=False, adapti
     core.write_browser_cloud_viewer(
         html_path,
         terrain_grid,
-        las_href=quote(las_path.name),
+        las_href=quote(las_path.name) if las_path is not None else "",
         variant_options=[],
         current_variant_key="original",
         cloud_preprocess_options=[],

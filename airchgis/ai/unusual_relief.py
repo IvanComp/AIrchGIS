@@ -49,7 +49,7 @@ EDGE_M = 25.0  # width of the edge band from missing data, water and the raster 
 EDGE_DROP = 0.5  # any area with more than this share in the edge band lies mostly in it: dropped
 # geometry term: priority = unusualness x (1 + GEOMETRY_WEIGHT x g)
 GEOMETRY_WEIGHT = 1.0
-GEOMETRY = {"ring": 1.5, "hilltop bands": 1.5, "line": 0.3, "compact": 0.0, "straight line": -0.2}
+GEOMETRY = {"ring": 1.5, "hilltop bands": 1.5, "enclosure": 1.5, "line": 0.3, "compact": 0.0, "straight line": -0.2}
 STRAIGHT_MIN_M = 80.0
 STRAIGHT_TOL = 0.03
 RING_RADII_M = (12.0, 200.0)
@@ -87,6 +87,30 @@ HILL_MARGIN = 0.1  # ...and beat the best random point by this share
 HILL_MIN_T = 5.0
 HILL_MIN_SEPARATION_M = 1.5
 HILL_MIN_UNUSUAL = 3.0  # floor of the unusualness used to rank bands that are faint in the per-cell score
+
+# enclosures: closed outlines of any shape seen whole from their centre (oval, bullet, rounded rectangle) traced by lines
+# of unusual relief
+ENCL_LINKS_W = (2.0, 6.0)  # gaps bridged when grouping line pieces into one outline, in feature widths
+ENCL_MIN_PIECE_M = 20.0  # line pieces shorter than this are not used to build outlines
+ENCL_MIN_WIDTH_M = 30.0  # smaller closed forms are left to the ring detector
+ENCL_MAX_LENGTH_M = 500.0
+ENCL_MIN_RATIO = 0.3  # shorter / longer axis: thinner outlines are pairs of parallel lines, not enclosures
+ENCL_BAND = 0.05  # tolerance across the outline as a share of its short axis
+ENCL_HARMONICS = 4  # smoothness of the outline: ovals, bullets and rounded rectangles need about four
+ENCL_COVERAGE = 0.75  # share of the outline followed continuously by a line of unusual relief
+ENCL_SECTORS = 7  # the line must turn: followed in at least 7 of 8 directions of the outline
+ENCL_NULL = 60  # random placements and rotations of the same outline used for the site-adaptive threshold
+ENCL_MIN_EXCESS = 0.5  # share of the gap between the best random placement and a complete outline it must close
+ENCL_CHECK = 12  # candidates checked against random placements
+ENCL_REFINE_QUANTILE = 0.75  # once an enclosure is accepted, its outline follows weaker traces down to this share
+ENCL_REFINE_STEPS = 6
+ENCL_REFINE_FREE = False  # follow the traces directly (median of neighbouring directions) instead of a Fourier outline
+ENCL_REFINE_TOL = 1.0  # how far (in outline bands) a direction may stand out from its neighbours: points and corners
+ENCL_TIGHT = 0.6  # share of the grouped line pieces lying on the outline: the outline is made of them, not around them
+
+# a line of unusual relief broken into pieces is one structure: pieces joined by unusual relief across gaps up to
+# this many feature widths are merged when together they still form a line
+MERGE_GAP_W = 1.0
 
 FEATURES = (
     ("svf", "Sky-view factor"),
@@ -634,6 +658,320 @@ def _ring_masks(ring, shape, S, u):
     return line, hit, around
 
 
+def _outline(pts, step=1.0, sectors=72):
+    """Closed outline traced by a group of line pixels (rows, cols): in each of `sectors` directions around their
+    centre, the median distance of the pixels, so that short spurs leaving the outline are ignored; then a smooth
+    radius (ENCL_HARMONICS harmonics) fitted to those directions, which also bridges the directions without pixels. Returns points about every `step` cells in (col, row) order,
+    their outward unit normals and the enclosed area in cells."""
+    r0, c0 = pts[:, 0].mean(), pts[:, 1].mean()
+    ang = np.arctan2(pts[:, 1] - c0, pts[:, 0] - r0)
+    dist = np.hypot(pts[:, 0] - r0, pts[:, 1] - c0)
+    k = ((ang + np.pi) / (2 * np.pi) * sectors).astype(int) % sectors
+    rad = np.full(sectors, np.nan)
+    for i in range(sectors):
+        if (k == i).any():
+            rad[i] = np.median(dist[k == i])
+    have = np.isfinite(rad)
+    if have.sum() < sectors // 3:
+        raise ValueError("too few directions")
+    idx = np.arange(sectors)
+    a = -np.pi + (idx + 0.5) / sectors * 2 * np.pi
+    # a smooth outline: the radius as a short Fourier series fitted to the directions with pixels, so that the outline
+    # cannot bend around every piece of line (walls and ditches run smoothly; a tangle of gullies and tracks does not)
+    basis = np.column_stack([np.ones(sectors)] + [f(h * a) for h in range(1, ENCL_HARMONICS + 1)
+                                                  for f in (np.cos, np.sin)])
+    coef, *_ = np.linalg.lstsq(basis[have], rad[have], rcond=None)
+    rad = basis @ coef
+    if (rad <= 1).any():
+        raise ValueError("outline through its centre")
+    rows, cols = r0 + rad * np.cos(a), c0 + rad * np.sin(a)
+    out = []
+    for i in range(sectors):
+        j = (i + 1) % sectors
+        n = max(1, int(np.ceil(np.hypot(rows[j] - rows[i], cols[j] - cols[i]) / step)))
+        t = np.arange(n) / n
+        out.append(np.stack([cols[i] + t * (cols[j] - cols[i]), rows[i] + t * (rows[j] - rows[i])], 1))
+    xy = np.vstack(out)
+    tan = np.roll(xy, -1, axis=0) - np.roll(xy, 1, axis=0)
+    nrm = np.stack([tan[:, 1], -tan[:, 0]], 1)
+    nrm /= np.maximum(np.hypot(nrm[:, 0], nrm[:, 1]), 1e-9)[:, None]
+    outward = ((xy - [c0, r0]) * nrm).sum(axis=1)
+    nrm[outward < 0] *= -1
+    area = 0.5 * abs(float(np.dot(xy[:, 0], np.roll(xy[:, 1], 1)) - np.dot(xy[:, 1], np.roll(xy[:, 0], 1))))
+    return xy, nrm, area
+
+
+def _outline_coverage(L, valid, edge, xy, nrm, band):
+    """Share of the outline (with data) followed continuously by unusual relief, the number of its 8 directions
+    followed, the share with data and the share in the edge band."""
+    h, w = L.shape
+    offs = np.arange(-band, band + 1)
+    xs = np.rint(xy[:, 0][:, None] - offs[None] * nrm[:, 0][:, None]).astype(int)
+    ys = np.rint(xy[:, 1][:, None] - offs[None] * nrm[:, 1][:, None]).astype(int)
+    inb = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
+    xs, ys = np.clip(xs, 0, w - 1), np.clip(ys, 0, h - 1)
+    ok = inb & valid[ys, xs]
+    has = ok.sum(axis=1) >= max(1, ok.shape[1] // 2)
+    hit = (ok & L[ys, xs]).any(axis=1) & has
+    cont = hit & np.roll(hit, -1)
+    cover = float(cont.sum() / max(1, has.sum()))
+    sector = ((np.degrees(np.arctan2(nrm[:, 1], nrm[:, 0])) + 382.5) % 360 // 45).astype(int)
+    turned = sum(1 for k in range(8) if (sector == k).any() and cont[sector == k].mean() >= 0.5)
+    on_edge = float((edge[ys, xs] & inb).any(axis=1)[has].mean()) if has.any() else 1.0
+    return cover, turned, float(has.mean()), on_edge
+
+
+def detect_enclosures(score, valid, edge, res, width_m, seed=DEFAULT_SEED):
+    """Closed outlines of any shape traced by lines of unusual relief: the walls or ditches of an enclosed
+    settlement, a fort or a field. Pieces of unusual line are grouped across small gaps; the outline traced by each
+    group around its centre must be followed by unusual relief along most of its length and in nearly every direction, be hollow, and
+    beat every one of ENCL_NULL random placements and rotations of the same outline on this terrain."""
+    vals = score[valid]
+    if vals.size < 100:
+        return []
+    u = max(float(np.quantile(vals, RING_QUANTILE)), UNUSUAL_PIXEL)
+    L = valid & np.isfinite(score) & (score >= u)
+    lab, n = ndimage.label(L, structure=np.ones((3, 3), dtype=bool))
+    if not n:
+        return []
+    objs = ndimage.find_objects(lab)
+    pieces = [i for i, sl in enumerate(objs, 1)
+              if max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) * res >= ENCL_MIN_PIECE_M]
+    if not pieces:
+        return []
+    used = np.isin(lab, pieces)
+    groups = {(i,) for i in pieces}
+    for k in ENCL_LINKS_W:
+        g = max(1, int(round(k * width_m / res / 2)))
+        cl, _ = ndimage.label(ndimage.binary_dilation(used, iterations=g), structure=np.ones((3, 3), dtype=bool))
+        members = {}
+        for i in pieces:
+            sl = objs[i - 1]
+            members.setdefault(int(cl[sl][lab[sl] == i][0]), []).append(i)
+        groups |= {tuple(sorted(v)) for v in members.values() if len(v) > 1}
+    cands = []
+    for grp in sorted(groups):
+        rr, cc = [], []
+        for i in grp:
+            sl = objs[i - 1]
+            r, c = np.nonzero(lab[sl] == i)
+            rr.append(r + sl[0].start)
+            cc.append(c + sl[1].start)
+        rr, cc = np.concatenate(rr), np.concatenate(cc)
+        vals_ = np.linalg.eigvalsh(np.cov(np.vstack([cc, rr]).astype(np.float64)) + 1e-9 * np.eye(2))
+        length, width = 4 * np.sqrt(vals_[1]) * res, 4 * np.sqrt(max(vals_[0], 0.0)) * res
+        if width < ENCL_MIN_WIDTH_M or length > ENCL_MAX_LENGTH_M or width < ENCL_MIN_RATIO * length:
+            continue
+        try:
+            xy, nrm, area = _outline(np.stack([rr, cc], 1).astype(np.float64))
+        except Exception:  # degenerate (collinear) group
+            continue
+        band = int(max(2, round(0.6 * width_m / res), round(ENCL_BAND * width / res)))
+        cover, turned, inside, on_edge = _outline_coverage(L, valid, edge, xy, nrm, band)
+        if inside < 0.7 or on_edge > RING_EDGE_SHARE or cover < ENCL_COVERAGE or turned < ENCL_SECTORS:
+            continue
+        ring_px = np.zeros(L.shape, dtype=bool)
+        ring_px[np.clip(np.rint(xy[:, 1]).astype(int), 0, L.shape[0] - 1),
+                np.clip(np.rint(xy[:, 0]).astype(int), 0, L.shape[1] - 1)] = True
+        on_line = ndimage.distance_transform_edt(~ring_px)[rr, cc] <= 2 * band
+        tight = float(on_line.mean())
+        if tight < ENCL_TIGHT:
+            continue
+        cy, cx = float(xy[:, 1].mean()), float(xy[:, 0].mean())
+        hr = np.clip(np.rint(cy + 0.5 * (xy[:, 1] - cy)).astype(int), 0, L.shape[0] - 1)
+        hc = np.clip(np.rint(cx + 0.5 * (xy[:, 0] - cx)).astype(int), 0, L.shape[1] - 1)
+        ok = valid[hr, hc]
+        hollow = 1.0 - float(L[hr, hc][ok].mean()) if ok.any() else 0.0
+        if hollow < RING_HOLLOW:
+            continue
+        cands.append({"row": cy, "col": cx, "xy": xy, "nrm": nrm, "band": band, "coverage": cover, "tight": tight,
+                      "length_m": length, "width_m": width, "area_m2": area * res * res, "u": u})
+    cands.sort(key=lambda c: -c["coverage"] * c["tight"])
+    rng = np.random.default_rng(seed)
+    vr, vc = np.nonzero(valid)
+    found = []
+    for c in cands[:ENCL_CHECK]:
+        if any(abs(c["row"] - f["row"]) * res < 0.25 * f["length_m"] and abs(c["col"] - f["col"]) * res
+               < 0.25 * f["length_m"] for f in found):
+            continue  # the same outline built from a slightly different group of pieces
+        null = []
+        far = np.hypot(vr - c["row"], vc - c["col"]) * res >= 0.75 * c["length_m"]  # random placements off the outline
+        fr, fc = vr[far], vc[far]
+        for _ in range(ENCL_NULL * 3 if fr.size else 0):
+            j = rng.integers(fr.size)
+            a = rng.uniform(0, 2 * np.pi)
+            rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+            p = (c["xy"] - [c["col"], c["row"]]) @ rot.T + [fc[j], fr[j]]
+            cov_, _, ins, _ = _outline_coverage(L, valid, edge, p, c["nrm"] @ rot.T, c["band"])
+            if ins >= 0.7:
+                null.append(cov_)
+            if len(null) >= ENCL_NULL:
+                break
+        best = max(null) if null else 0.0
+        excess = max(0.0, (c["coverage"] - best) / max(1e-6, 1.0 - best))
+        if excess < ENCL_MIN_EXCESS:
+            continue
+        c.update(excess=float(excess), random_best=float(best))
+        c.update(_refine_outline(c, score, valid, res))
+        found.append(c)
+    return found
+
+
+def _line_image(xy, shape):
+    m = np.zeros(shape, dtype=bool)
+    m[np.clip(np.rint(xy[:, 1]).astype(int), 0, shape[0] - 1), np.clip(np.rint(xy[:, 0]).astype(int), 0, shape[1] - 1)] = True
+    return m
+
+
+def _refine_outline(c, score, valid, res, sectors=144, harmonics=14):
+    """The outline that decided the test is smooth and drawn from the strongest traces only; walls fade in places and
+    end in points (a bullet or whale shape). For the outline shown and measured, it is moved, direction by direction,
+    to the nearest piece of weaker trace (top 25% of the score), up to a third of the width away, and fitted again with
+    more freedom, a few times; inner lines are not followed because the nearest trace is kept. Directions are read in
+    a frame stretched across the outline's long axis, so that the narrow ends of a long outline get as many directions
+    as its sides and a pointed end can be reached. The decision is unchanged."""
+    vals = score[valid & np.isfinite(score)]
+    weak = valid & np.isfinite(score) & (score >= np.quantile(vals, ENCL_REFINE_QUANTILE))
+    lab, n = ndimage.label(weak, structure=np.ones((3, 3), dtype=bool))
+    # pieces of trace at least two outline bands long (not specks), wherever they are along the outline
+    objs = ndimage.find_objects(lab)
+    pieces = np.zeros(n + 1, dtype=bool)
+    for i, sl in enumerate(objs, 1):
+        pieces[i] = max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) >= 2 * c["band"]
+    traces = pieces[lab]
+    # frame: origin at the centre, u along the long axis, v across it stretched to the same spread
+    rc = np.stack([c["xy"][:, 1], c["xy"][:, 0]], 1)
+    centre = rc.mean(axis=0)
+    vals_, vecs = np.linalg.eigh(np.cov((rc - centre).T) + 1e-9 * np.eye(2))
+    e_long, e_short = vecs[:, 1], vecs[:, 0]
+    stretch = float(np.sqrt(vals_[1] / max(vals_[0], 1e-9)))
+
+    def to_polar(r, col):
+        q = np.stack([r, col], -1) - centre
+        u, v = q @ e_long, (q @ e_short) * stretch
+        return np.arctan2(v, u), np.hypot(u, v)
+
+    def to_image(a, rad):
+        u, v = rad * np.cos(a), rad * np.sin(a) / stretch
+        q = centre + u[:, None] * e_long + v[:, None] * e_short
+        return np.stack([q[:, 1], q[:, 0]], 1)  # (col, row)
+
+    ang = -np.pi + (np.arange(sectors) + 0.5) / sectors * 2 * np.pi
+    basis = np.column_stack([np.ones(sectors)] + [f(h * ang) for h in range(1, harmonics + 1)
+                                                  for f in (np.cos, np.sin)])
+    a0, r0_ = to_polar(rc[:, 0], rc[:, 1])
+    order = np.argsort(a0)
+    rad = np.interp(ang, a0[order], r0_[order], period=2 * np.pi)
+    reach = 0.35 * c["width_m"] / res
+    tol = c["band"] * stretch  # a band across the outline, in the stretched frame at its widest
+    for _ in range(ENCL_REFINE_STEPS):
+        d = ndimage.distance_transform_edt(~_line_image(to_image(ang, rad), score.shape))
+        pr, pc = np.nonzero(traces & (d <= reach))
+        if pr.size < 20:
+            break
+        pa, pd = to_polar(pr.astype(np.float64), pc.astype(np.float64))
+        k = ((pa + np.pi) / (2 * np.pi) * sectors).astype(int) % sectors
+        new = np.full(sectors, np.nan)
+        for i in np.unique(k):
+            dd = pd[k == i]
+            near_i = dd[np.argmin(np.abs(dd - rad[i]))]
+            # the trace nearest to the current outline in this direction, at its middle
+            near = dd[np.abs(dd - near_i) <= tol]
+            new[i] = float(np.median(near)) if near.size else near_i
+        # a direction that disagrees with its neighbours (a stray piece in a gap of the wall) is not followed
+        have = np.isfinite(new)
+        if have.sum() >= 7:
+            idx = np.arange(sectors)
+            filled = np.interp(idx, idx[have], new[have], period=sectors)
+            smooth = ndimage.median_filter(filled, size=9, mode="wrap")
+            new[np.abs(new - smooth) > ENCL_REFINE_TOL * tol] = np.nan
+        have = np.isfinite(new)
+        if have.sum() < sectors // 3:
+            break
+        if ENCL_REFINE_FREE:
+            idx = np.arange(sectors)
+            filled = np.interp(idx, idx[have], new[have], period=sectors)
+            rad = np.maximum(ndimage.gaussian_filter1d(ndimage.median_filter(filled, size=5, mode="wrap"), 1.5,
+                                                       mode="wrap"), 2.0)
+        else:
+            coef, *_ = np.linalg.lstsq(basis[have], new[have], rcond=None)
+            rad = np.maximum(basis @ coef, 2.0)
+    fine_ang = np.linspace(-np.pi, np.pi, int(max(sectors, 2 * np.pi * rad.max() * stretch)), endpoint=False)
+    xy = to_image(fine_ang, np.interp(fine_ang, ang, rad, period=2 * np.pi))
+    xy = _extend_ends(xy, traces, e_long, centre, c["band"], 0.5 * c["width_m"] / res, score.shape)
+    pts = xy - xy.mean(axis=0)
+    _, vecs2 = np.linalg.eigh(np.cov(pts.T) + 1e-9 * np.eye(2))
+    along, across = pts @ vecs2[:, 1], pts @ vecs2[:, 0]
+    return {"xy_shown": xy, "length_shown_m": float(np.ptp(along) * res), "width_shown_m": float(np.ptp(across) * res)}
+
+
+def _extend_ends(xy, traces, axis, centre, band, reach, shape):
+    """Walls that converge to a point (the end of a bullet or whale shape) are often a broad smear of unusual relief
+    rather than two thin lines, so the outline stops where they meet. At each end of the long axis, the trace pieces
+    that touch the outline and run on beyond it are added, and the end is redrawn as the convex hull of the outline's
+    last quarter and those pieces: a pointed end where the traces point, unchanged otherwise. Returns outline pixels
+    (col, row)."""
+    from scipy.spatial import ConvexHull
+
+    line = _line_image(xy, shape)
+    inside = ndimage.binary_fill_holes(ndimage.binary_dilation(line))
+    d = ndimage.distance_transform_edt(~line)
+    lab, _ = ndimage.label(traces, structure=np.ones((3, 3), dtype=bool))
+    touching = np.unique(lab[traces & (d <= band)])
+    touching = touching[touching > 0]
+    outside = np.isin(lab, touching) & ~inside & (d <= reach)
+    rc = np.stack([xy[:, 1], xy[:, 0]], 1)
+    along = (rc - centre) @ axis
+    lo, hi = along.min(), along.max()
+    region = inside.copy()
+    pr, pc = np.nonzero(outside)
+    if pr.size:
+        q = np.stack([pr, pc], 1) - centre
+        p_along = q @ axis
+        across_axis = np.array([-axis[1], axis[0]])
+        p_across = q @ across_axis
+        o_across = (rc - centre) @ across_axis
+        for end, beyond in ((hi, p_along > hi + band), (lo, p_along < lo - band)):
+            # only traces that continue the end itself: within the end's own width, not a line leaving sideways
+            near_end = (along > hi - 0.2 * (hi - lo)) if end == hi else (along < lo + 0.2 * (hi - lo))
+            a_lo, a_hi = o_across[near_end].min(), o_across[near_end].max()
+            beyond &= (p_across >= a_lo) & (p_across <= a_hi)
+            if beyond.sum() < 2 * band * band:
+                continue  # a substantial body of trace, not a few stray cells
+            tail = rc[(along > hi - 0.25 * (hi - lo)) if end == hi else (along < lo + 0.25 * (hi - lo))]
+            pts = np.vstack([tail, np.stack([pr[beyond], pc[beyond]], 1)]).astype(np.float64)
+            try:
+                hull = ConvexHull(pts[:, ::-1])
+            except Exception:
+                continue
+            v = pts[:, ::-1][hull.vertices]
+            seg = [v[i] + (v[(i + 1) % len(v)] - v[i]) * t[:, None]
+                   for i in range(len(v)) for t in [np.linspace(0, 1, int(np.hypot(*(v[(i + 1) % len(v)] - v[i]))) + 2)]]
+            region |= ndimage.binary_fill_holes(ndimage.binary_dilation(_line_image(np.vstack(seg), shape)))
+    region = ndimage.binary_opening(region, iterations=2)
+    edge_px = region & ~ndimage.binary_erosion(region)
+    r_, c_ = np.nonzero(edge_px)
+    return np.stack([c_, r_], 1).astype(np.float64) if r_.size else xy
+
+
+def _enclosure_masks(encl, shape, S, valid):
+    line = _line_image(encl["xy"], shape)
+    shown = _line_image(encl.get("xy_shown", encl["xy"]), shape)
+    inside = ndimage.binary_fill_holes(ndimage.binary_dilation(shown))
+    near = ndimage.binary_dilation(line, iterations=encl["band"])
+    hit = near & (S >= encl["u"]) & valid
+    around = ndimage.binary_dilation(line, iterations=3 * encl["band"]) & ~near & valid
+    return shown & valid, hit, around, inside
+
+
+def _describe_enclosure(area):
+    drivers = " and ".join(d["phrase"] for d in area["drivers"][:2])
+    return (f"An enclosure about {area['length_m']:.0f} × {area['width_m']:.0f} m: a closed outline of unusual relief, "
+            f"followed along {100 * area['coverage']:.0f}% of its length, with usual relief inside"
+            + (f"; the outline is {drivers} than the surrounding terrain" if drivers else "")
+            + ". The walls or ditches of a settlement, fort or enclosed field can look like this.")
+
+
 def _describe_ring(area):
     diam = sorted(round(2 * r) for r in area["radii_m"])
     text = f"A ring-shaped form about {diam[-1]:.0f} m across"
@@ -785,14 +1123,85 @@ def _describe_hill(area):
             "shape of the hill, as terraces or the ditches of a hillfort or castle mound would.")
 
 
+def _axis(rr, cc):
+    pts = np.vstack([cc, -rr]).astype(np.float64)
+    mid = pts.mean(axis=1, keepdims=True)
+    _, vecs = np.linalg.eigh(np.cov(pts) + 1e-9 * np.eye(2))
+    return mid, vecs, vecs[:, 1] @ (pts - mid)
+
+
+def _merge_line_pieces(blobs, blob_labels, score, valid, u, res, width_m):
+    """Pieces of one line of unusual relief (a road, a wall, a ditch) cut by short gaps become one structure.
+    Pieces joined by unusual relief (bridging gaps of up to MERGE_GAP_W feature widths) are chained, starting from the
+    longest line, while each new piece lies on the course of the chain; the chain is kept if it still forms a line no wider
+    than twice its widest piece. Returns the blobs with merged entries and the label image updated."""
+    if len(blobs) < 2:
+        return blobs, blob_labels
+    net = valid & np.isfinite(score) & (score >= u)
+    for b in blobs:
+        net |= blob_labels == b["id"]
+    g = max(1, int(round(MERGE_GAP_W * width_m / res / 2)))
+    comp, _ = ndimage.label(ndimage.binary_closing(net, iterations=g) | net, structure=np.ones((3, 3), dtype=bool))
+    by_comp = {}
+    for b in blobs:
+        m = blob_labels == b["id"]
+        k = int(np.bincount(comp[m]).argmax()) if m.any() else 0
+        if k:
+            by_comp.setdefault(k, []).append(b)
+    merged_ids, out = set(), []
+    for parts in by_comp.values():
+        if len(parts) < 2:
+            continue
+        rest = sorted(parts, key=lambda p: -p["length_m"])
+        if rest[0]["kind"] not in ("line", "straight line"):
+            continue  # a chain starts from a line
+        chain = [rest.pop(0)]
+        grown = True
+        while grown and rest:
+            grown = False
+            m = np.isin(blob_labels, [p["id"] for p in chain])
+            rr, cc = np.nonzero(m)
+            length, width, _ = _area_shape(rr, cc, res)
+            _, _, dev = _classify_shape(rr, cc, res, length, width, width_m)
+            mid, vecs, _ = _axis(rr, cc)
+            tol = (0.5 * width + dev + width_m) / res
+            for b in list(rest):
+                q = np.array([[b["col"]], [-b["row"]]]) - mid
+                a_, c_ = float((vecs[:, 1] @ q)[0]), float((vecs[:, 0] @ q)[0])
+                # pieces are already joined by unusual relief (same network): they only need to lie on the course
+                if abs(c_) <= tol:
+                    chain.append(b)
+                    rest.remove(b)
+                    grown = True
+        if len(chain) < 2:
+            continue
+        m = np.isin(blob_labels, [p["id"] for p in chain])
+        rr, cc = np.nonzero(m)
+        length, width, bearing = _area_shape(rr, cc, res)
+        if length < 3 * width or width > 2.0 * max(p["width_m"] for p in chain):
+            continue  # the pieces do not line up: keep them apart
+        kind, geom, dev = _classify_shape(rr, cc, res, length, width, width_m)
+        best = max(chain, key=lambda p: p["mean_score"])
+        new = dict(best)
+        new.update(pixels=int(rr.size), area_m2=float(rr.size * res * res), length_m=length, width_m=width,
+                   bearing_deg=bearing, kind=kind, geometry=geom, axis_offset_m=dev, parts=len(chain),
+                   peak_score=max(p["peak_score"] for p in chain),
+                   bbox=[int(rr.min()), int(cc.min()), int(rr.max()), int(cc.max())])
+        blob_labels = np.where(m, best["id"], blob_labels)
+        merged_ids.update(p["id"] for p in chain)
+        out.append(new)
+    return [b for b in blobs if b["id"] not in merged_ids] + out, blob_labels
+
+
 def unusual_relief(dem, res, width_m, sensitivity="medium", seed=DEFAULT_SEED, transform=None, larger=True,
                    mask_water=True, water_tilt_deg=WATER_TILT_DEG, water_min_area_m2=WATER_MIN_AREA_M2, hill_bands=True,
-                   edge_m=EDGE_M):
+                   edge_m=EDGE_M, enclosures=True):
     """Run the whole method on a terrain array. Returns the score, the priority labels, the areas and a report.
 
     1. Exclude level water surfaces and a buffer around missing data and the data boundary.
     2. Score the unusualness at the feature width and, if `larger`, at 3x the width on a coarser grid; keep the higher.
-    3. Find rings and concentric bands of unusual relief, and the unusual areas, lines and straight lines.
+    3. Find rings and concentric bands of unusual relief, bands around hilltops, enclosures of any shape, and
+       the unusual areas, lines and straight lines (pieces of one line cut by short gaps are merged).
     4. Rank them by unusualness x (1 + geometry weight); drop areas that hug the edge of the data.
     """
     if sensitivity not in SENSITIVITY:
@@ -834,6 +1243,10 @@ def unusual_relief(dem, res, width_m, sensitivity="medium", seed=DEFAULT_SEED, t
     share, area_floor = SENSITIVITY[sensitivity]
     # rings are made of narrow ditches and banks: they are traced on the fine-scale score
     S = np.where(valid, fine, 0.0)
+    u_line = max(float(np.quantile(fine[valid], RING_QUANTILE)), UNUSUAL_PIXEL) if valid.any() else np.inf
+    for b in blobs:
+        b["label"] = b["id"]
+    blobs, blob_labels = _merge_line_pieces(blobs, blob_labels, fine, valid, u_line, res, width_m)
     rings_raw = detect_rings(np.where(valid, fine, np.nan), valid, edge, res, width_m, seed)
     items = []
     absorbed = set()
@@ -889,12 +1302,40 @@ def unusual_relief(dem, res, width_m, sensitivity="medium", seed=DEFAULT_SEED, t
             if np.hypot(b["row"] - hill["row"], b["col"] - hill["col"]) * res <= radius_m + width_m:
                 absorbed.add(b["label"])
         items.append(area)
+    for encl in (detect_enclosures(np.where(valid, fine, np.nan), valid, edge, res, width_m, seed)
+                 if enclosures else []):
+        line, hit, around, inside = _enclosure_masks(encl, dem.shape, S, valid)
+        if not hit.any() or float(S[hit].mean()) < RING_MIN_UNUSUAL:
+            continue  # like rings, the outline must be clearly unusual on average
+        # a ring or hilltop band already describes the same structure
+        if any(inside[int(round(it["row"])), int(round(it["col"]))] and it["length_m"] >= 0.5 * encl["length_m"]
+               for it in items):
+            continue
+        g = min(2.0, GEOMETRY["enclosure"] * (0.3 + 2.0 * encl["excess"]))
+        area = {"row": encl["row"], "col": encl["col"], "pixels": int(line.sum()), "area_m2": encl["area_m2"],
+                "mean_score": float(S[hit].mean()), "peak_score": float(S[hit].max()),
+                "length_m": encl["length_shown_m"], "width_m": encl["width_shown_m"], "bearing_deg": 0.0,
+                "relief_m": float(np.nanmean(slrm[hit])), "drivers": _drivers(hit, around, contrib, X),
+                "kind": "enclosure", "geometry": g, "coverage": encl["coverage"], "excess": encl["excess"],
+                "mask": line, "bbox": [int(np.nonzero(inside)[0].min()), int(np.nonzero(inside)[1].min()),
+                                       int(np.nonzero(inside)[0].max()), int(np.nonzero(inside)[1].max())]}
+        area["note"] = _describe_enclosure(area)
+        near = ndimage.binary_dilation(line, iterations=2 * encl["band"])
+        # pieces of the outline (areas, lines and rings fitted to one of its bends) are part of the enclosure
+        for b in blobs:
+            m = blob_labels == b["id"]
+            if m.any() and (near & m).sum() >= 0.5 * m.sum():
+                absorbed.add(b["label"])
+        items = [it for it in items if it["kind"] != "ring" or (near & it["mask"]).sum() < 0.3 * it["mask"].sum()]
+        items.append(area)
     for b in blobs:
         if b["label"] in absorbed:
             continue
         b = dict(b)
         b["mask"] = blob_labels == b["id"]
         b["note"] = _describe(b, res)
+        if b.get("parts", 1) > 1:
+            b["note"] += f" Traced as one line across {b['parts']} pieces."
         items.append(b)
     for it in items:
         it["priority"] = float(it["mean_score"] * (1.0 + GEOMETRY_WEIGHT * it["geometry"]))
@@ -922,6 +1363,7 @@ def unusual_relief(dem, res, width_m, sensitivity="medium", seed=DEFAULT_SEED, t
         "flagged_share": float((labels > 0)[valid].mean()) if valid.any() else 0.0,
         "n_areas": len(areas), "n_rings": sum(1 for a in areas if a["kind"] == "ring"),
         "n_hills": sum(1 for a in areas if a["kind"] == "hilltop bands"),
+        "n_enclosures": sum(1 for a in areas if a["kind"] == "enclosure"),
         "water_share": float(water[data].mean()) if data.any() else 0.0,
         "edge_share": float((excluded == 2)[data].mean()) if data.any() else 0.0,
         "large_scale_share": float(scale_used[valid].mean()) if valid.any() else 0.0,
@@ -935,13 +1377,16 @@ def unusual_relief(dem, res, width_m, sensitivity="medium", seed=DEFAULT_SEED, t
 def summary_sentence(report):
     n = report["n_areas"]
     rings = report.get("n_rings", 0)
+    encl = report.get("n_enclosures", 0)
+    shaped = [t for t in (f"{rings} ring-shaped" if rings else "", f"{encl} enclosure{'s' if encl != 1 else ''}"
+                          if encl else "") if t]
     what = (f"{n} priority area{'s' if n != 1 else ''} to check"
-            + (f", {rings} of them ring-shaped" if rings else "")
+            + (f", including {' and '.join(shaped)}" if shaped else "")
             if n else "no priority area: nothing in this terrain is clearly more unusual than the rest")
     return (f"Unusual relief for features about {report['target_width_m']:g} m wide"
             + (" and larger structures" if report.get("larger_structures") else "") + f": {what}. "
             "Bright places do not look like the rest of this terrain when several RVT views are read together; "
-            "rings and curved lines rank first, long straight lines last. "
+            "rings, enclosures and curved lines rank first, long straight lines last. "
             + "These are priorities to check, not sites: modern features and data artefacts can show up too.")
 
 

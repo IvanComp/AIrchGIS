@@ -7,6 +7,7 @@ function fitHeight(){let height=ARGS?.height||760;try{const top=window.frameElem
 
 let ARGS=null,map=null,initialized=false,pendingNonce=null,lastDownload=null,last3d=null,nonceCounter=0;
 let rvtWorkspace=null,captureRequest=null,captureTimeout=null,viewerReady=false;
+let cropMarks=null,cropMode=false;
 const display3D={background:'none',contrast:65,brightness:40,verticalExaggeration:1,reliefOpacity:100,elevationColor:35};
 let automaticExaggeration=1,lastOpen3dRequest=null;
 function update3DDisplay(){const toolbar=document.querySelector('.wb-3d-toolbar');if(!toolbar)return;display3D.elevationColor=Number(toolbar.querySelector('.wb-elevation-color-3d').value);toolbar.querySelector('.wb-elevation-color-readout').textContent=Math.round(display3D.elevationColor)+'%';display3D.contrast=Number(toolbar.querySelector('.wb-contrast-3d').value);display3D.brightness=Number(toolbar.querySelector('.wb-brightness-3d').value);display3D.reliefOpacity=Number(toolbar.querySelector('.wb-relief-opacity-3d').value);toolbar.querySelector('.wb-relief-opacity-readout').textContent=Math.round(display3D.reliefOpacity)+'%';toolbar.querySelector('.wb-contrast-readout').textContent=Math.round(display3D.contrast)+'%';toolbar.querySelector('.wb-brightness-readout').textContent=Math.round(display3D.brightness)+'%';const ve=display3D.verticalExaggeration||automaticExaggeration;toolbar.querySelector('.wb-exaggeration-readout').textContent=Math.abs(ve-automaticExaggeration)<.00001?'Auto':'×'+Number(ve).toFixed(2);if(viewerReady)document.querySelector('.wb-modal iframe').contentWindow.postMessage({type:'airchgis:3d-options',...display3D,controlPanelWidth:0,verticalExaggeration:display3D.verticalExaggeration||automaticExaggeration},'*');}
@@ -28,9 +29,12 @@ function send(event){
   rvtWorkspace?.setBusy(true,event.action);
   sync3DButtons();
   document.querySelector('.wb-3d-busy').hidden=document.querySelector('.wb-modal').hidden;
-  document.querySelector('.wb-3d-busy').textContent=event.action==='view3d'?(event.cloud_key==='ai_relief'&&!ARGS.ai3d?.available?'Analysing terrain for AI Relief…':'Preparing 3D view…'):'Preparing export…';
+  const cropAction=event.action.startsWith('crop_marks_');
+  document.querySelector('.wb-3d-busy').textContent=cropAction?'Working on the field…':event.action==='view3d'?(event.cloud_key==='ai_relief'&&!ARGS.ai3d?.available?'Analysing terrain for AI Relief…':'Preparing 3D view…'):'Preparing export…';
   document.querySelector('.wb-cloud').disabled=true;
   document.querySelectorAll('.wb-run').forEach(b=>b.disabled=true);
+  updateCrop();
+  if(cropAction)cropMarks?.update(ARGS.crop_marks,true);
   setValue(event);
 }
 
@@ -45,6 +49,7 @@ try{window.parent.addEventListener('resize',fitHeight);}catch{window.addEventLis
 post('streamlit:componentReady',{apiVersion:1});
 
 let terrainEnabled=true,measurementActive=false,coordinateActive=false,measurementPoints=[],measurementMarkers=[],coordinateMarker=null;
+let cropVertices=null,lastCropRevision=null;
 const labelIds=['locality-cities','locality-towns','locality-villages'];
 
 function layerBounds(){
@@ -77,9 +82,15 @@ function initMap(){
     map.addSource('measurement',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
     map.addLayer({id:'measurement-line',type:'line',source:'measurement',filter:['==',['geometry-type'],'LineString'],paint:{'line-color':'#e5a23d','line-width':3,'line-dasharray':[2,1.5]}});
     syncLayers();
+    map.addSource('crop-polygon',{type:'geojson',data:{type:'FeatureCollection',features:[]}});
+    map.addLayer({id:'crop-fill',type:'fill',source:'crop-polygon',paint:{'fill-color':'#ffd166','fill-opacity':.22}});
+    map.addLayer({id:'crop-outline',type:'line',source:'crop-polygon',paint:{'line-color':'#ffd166','line-width':2}});
+    map.addLayer({id:'crop-vertices',type:'circle',source:'crop-polygon',filter:['==',['geometry-type'],'Point'],paint:{'circle-radius':4,'circle-color':'#ffd166','circle-stroke-color':'#24180f','circle-stroke-width':1}});
+    initRomanRoads(map, () => !cropVertices && !measurementActive && !coordinateActive, () => terrainEnabled);
+    updateCrop();
   };
   map.once('style.load',onReady);map.once('load',onReady);
-  map.on('click',e=>{if(measurementActive)handleMeasurementClick(e);else if(coordinateActive)handleCoordinateClick(e);});
+  map.on('click',e=>{if(cropVertices)appendCropVertex(e.lngLat);else if(measurementActive)handleMeasurementClick(e);else if(coordinateActive)handleCoordinateClick(e);});
 }
 function addLabels(){
   try{map.addSource('openmaptiles',{type:'vector',url:'https://tiles.openfreemap.org/planet',attribution:'© OpenMapTiles © OpenStreetMap contributors'});}catch(e){return;}
@@ -96,6 +107,7 @@ const mapLayerIds=new Map();
 function syncLayers(){
   if(!mapReady())return;
   const layers=ARGS.layers||[];
+  const rasterAnchor=['roman-roads-shadow','locality-cities','measurement-line'].find(id=>map.getLayer(id));
   const wanted=new Set(layers.map(l=>l.id));
   [...mapLayerIds.keys()].forEach(id=>{if(!wanted.has(id)){if(map.getLayer('wb-'+id))map.removeLayer('wb-'+id);if(map.getSource('wb-'+id))map.removeSource('wb-'+id);mapLayerIds.delete(id);shownLayers.delete(id);}});
 
@@ -105,11 +117,11 @@ function syncLayers(){
       if(map.getLayer('wb-'+l.id))map.removeLayer('wb-'+l.id);
       if(map.getSource('wb-'+l.id))map.removeSource('wb-'+l.id);
       map.addSource('wb-'+l.id,{type:'image',url:l.image,coordinates:coords});
-      map.addLayer({id:'wb-'+l.id,type:'raster',source:'wb-'+l.id,paint:{'raster-opacity':l.opacity,'raster-fade-duration':0,'raster-resampling':'nearest'}},map.getLayer('locality-cities')?'locality-cities':'measurement-line');
+      map.addLayer({id:'wb-'+l.id,type:'raster',source:'wb-'+l.id,paint:{'raster-opacity':l.opacity,'raster-fade-duration':0,'raster-resampling':'nearest'}},rasterAnchor);
       mapLayerIds.set(l.id,l.image);
       shownLayers.set(l.id,{visible:l.visible,opacity:l.opacity});
     }else if(map.getLayer('wb-'+l.id)){
-      map.moveLayer('wb-'+l.id,map.getLayer('locality-cities')?'locality-cities':'measurement-line');
+      map.moveLayer('wb-'+l.id,rasterAnchor);
     }
     const st=shownLayers.get(l.id)||{visible:l.visible,opacity:l.opacity};
     if(l.visible!==undefined&&l._forced)st.visible=l.visible;
@@ -119,13 +131,13 @@ function syncLayers(){
   renderLayerCards();
 }
 function renderLayerCards(){
-  const box=document.querySelector('.layer-cards');box.innerHTML='';
-  const lab=card('⌖','Place','OpenStreetMap place names.',true,1);
+  const box=document.querySelector('.layer-cards');
+  for(const child of [...box.children])if(!child.classList.contains('roman-roads-card'))child.remove();
+  const lab=card('⌖','Places','OpenStreetMap place names.',true,1);
   wireFixed(lab,v=>labelIds.forEach(id=>map.getLayer(id)&&map.setLayoutProperty(id,'visibility',v?'visible':'none')),o=>labelIds.forEach(id=>map.getLayer(id)&&map.setPaintProperty(id,'text-opacity',o)),'labels');
-  box.appendChild(lab);
   const sat=card('▦','Base map','Satellite imagery.',true,1);
   wireFixed(sat,setBaseMapVisible,o=>map.getLayer('satellite')&&map.setPaintProperty('satellite','raster-opacity',o),'satellite');
-  box.appendChild(sat);
+  box.prepend(sat,lab);
   (ARGS.layers||[]).forEach(l=>{
     const st=shownLayers.get(l.id)||{visible:l.visible,opacity:l.opacity};
     const el=card('◉',l.name,l.description,st.visible,st.opacity);
@@ -175,9 +187,8 @@ function buildTools(){
   const box=document.querySelector('.wb-tools');box.innerHTML='';
   const tools=ARGS.tools||{};
   // pre-processing: what was done to reach the terrain on the map, and the choices to do it again
-  const prep=el(`<div class="wb-card primary wb-prep"><h4>Pre-processing</h4><p>From your file to the terrain on the map. Each step is recorded in the script.</p>
-    <ol class="wb-prep-steps"></ol>
-    <details class="wb-prep-options"><summary>Change the pre-processing</summary>
+  const prep=el(`<div class="wb-card primary wb-prep">
+    <details class="wb-prep-options"><summary>Terrain settings</summary>
       <div class="wb-pc-only">
         <div class="wb-row"><label for="wb-pc-method">Interpolation</label><select id="wb-pc-method" class="wb-pc-method">
           <option value="tin">TIN (linear)</option><option value="idw">IDW</option><option value="mean">Mean per cell</option><option value="min">Lowest point</option></select></div>
@@ -189,7 +200,8 @@ function buildTools(){
         <div class="wb-row"><label for="wb-dtm-cell">Resample to (m, 0 = keep)</label><input id="wb-dtm-cell" type="number" class="wb-dtm-cell" min="0" step="0.5" value="0"></div>
       </div>
       <div class="wb-row"><label><input type="checkbox" class="wb-fill" checked> Fill small voids inside the survey</label></div>
-      <button type="button" class="wb-run secondary" data-act="reprocess">Run the pre-processing again</button>
+      <button type="button" class="wb-run secondary" data-act="reprocess">Apply terrain settings</button>
+      <ol class="wb-prep-steps"></ol>
     </details></div>`);
   prep.querySelector('[data-act=reprocess]').addEventListener('click',()=>{
     const fill=prep.querySelector('.wb-fill').checked;
@@ -251,7 +263,7 @@ function buildTools(){
     <div class="wb-ai-result" hidden>
       <p class="wb-ai-note"></p>
       <div class="wb-ai-legend"><span>usual</span><i></i><span>unusual</span></div>
-      <div class="wb-ai-kinds"><span><b style="background:#ff7f0e"></b>ring</span><span><b style="background:#9467bd"></b>bands around a hilltop</span><span><b style="background:#2ca02c"></b>curved line</span><span><b style="background:#d62728"></b>compact</span><span><b style="background:#7f7f7f"></b>straight line</span></div>
+      <div class="wb-ai-kinds"><span><b style="background:#ff7f0e"></b>ring</span><span><b style="background:#9467bd"></b>bands around a hilltop</span><span><b style="background:#8c564b"></b>enclosure</span><span><b style="background:#2ca02c"></b>curved line</span><span><b style="background:#d62728"></b>compact</span><span><b style="background:#7f7f7f"></b>straight line</span></div>
       <button type="button" class="wb-ai-compare-btn secondary">Before / after</button>
       <p class="wb-ai-known"></p>
       <ol class="wb-ai-areas"></ol>
@@ -266,7 +278,11 @@ function buildTools(){
     renderLayerCards();showToast(show?'After: with the AI layer':'Before: relief view only');});
   box.appendChild(ai);
 
-  const profiles=tools.cloud_profiles||[];
+  build3DTools(tools.cloud_profiles||[]);
+  const credit=el('<p class="wb-credit">Visualizations computed with <a href="https://github.com/EarthObservation/RVT_py" target="_blank" rel="noopener">RVT_py</a> (Relief Visualization Toolbox, ZRC SAZU and University of Ljubljana).</p>');
+  box.appendChild(credit);
+}
+function build3DTools(profiles){
   const toolbar=document.querySelector('.wb-3d-toolbar');
   toolbar.innerHTML=`<h4>View settings</h4><div class="wb-3d-look"><label class="wb-3d-mode">View <select id="wb-cloud-mode" class="wb-cloud" aria-label="Terrain rendering">${profiles.map(p=>`<option value="${p.id}">${p.name}</option>`).join('')}</select><span class="wb-cloud-help"></span><span class="wb-3d-ai-legend" aria-label="AI Relief anomaly score: usual to unusual" hidden><span>Usual</span><i aria-hidden="true"></i><span>Unusual</span></span></label><label class="wb-3d-adjust">Relief view <input class="wb-relief-opacity-3d" aria-label="3D Relief view opacity" type="range" min="0" max="100" step="1" value="${display3D.reliefOpacity}" disabled><output class="wb-relief-opacity-readout">${display3D.reliefOpacity}%</output></label><label class="wb-3d-adjust wb-elevation-color-row" title="0% grayscale relief; add elevation colors while preserving the grayscale luminance.">Elevation color <input class="wb-elevation-color-3d" aria-label="Elevation color" type="range" min="0" max="100" step="1" value="${display3D.elevationColor}" disabled><output class="wb-elevation-color-readout">${display3D.elevationColor}%</output></label><label class="wb-3d-adjust">Contrast <input class="wb-contrast-3d" aria-label="3D contrast" type="range" min="0" max="100" step="1" value="${display3D.contrast}"><output class="wb-contrast-readout">65%</output></label><label class="wb-3d-adjust">Brightness <input class="wb-brightness-3d" aria-label="3D brightness" type="range" min="0" max="100" step="1" value="${display3D.brightness}"><output class="wb-brightness-readout">40%</output></label></div><div class="wb-3d-elevation"><div class="wb-3d-setting-title"><span class="wb-boost-title">Vertical Boost <span class="wb-boost-info"><button type="button" class="wb-boost-help" aria-label="About Vertical Boost" aria-describedby="wb-boost-tooltip">?</button><span id="wb-boost-tooltip" class="wb-boost-tooltip" role="tooltip">Increasing this value stretches terrain heights and distorts its proportions. This can help reveal subtle height differences. ×1 preserves true proportions; the original elevation data remain unchanged.</span></span></span><output class="wb-exaggeration-readout">×1.00</output></div><div class="wb-3d-elevation-range"><button type="button" class="wb-true-scale" title="Show true proportions">×1</button><input class="wb-exaggeration-3d" aria-label="Vertical Boost" type="range" min="1" max="${automaticExaggeration}" step="any" value="${display3D.verticalExaggeration||automaticExaggeration}"><button type="button" class="wb-auto-scale" title="Use the automatic exaggeration calculated for this terrain">Auto</button></div></div><div class="wb-3d-downloads" role="group" aria-label="Export as"><h4>EXPORT AS</h4><button type="button" data-3d-export="pdf" title="High-resolution PDF of the current view">PDF</button><button type="button" data-3d-export="png" title="High-resolution PNG of the current view">PNG</button><button type="button" data-3d-export="laz" title="Full-resolution georeferenced point cloud">LAZ</button><button type="button" data-3d-export="ply" title="Full-resolution point data">PLY</button><button type="button" data-3d-export="glb" title="Full-resolution terrain mesh">glTF</button></div>`;
   const exaggeration=toolbar.querySelector('.wb-exaggeration-3d');
@@ -277,6 +293,8 @@ function buildTools(){
   const view3dEvent=()=>({action:'view3d',cloud_key:toolbar.querySelector('.wb-cloud').value,ai_show:toolbar.querySelector('.wb-cloud').value==='ai_relief',ai_ve:false,...aiSettings()});
   toolbar.querySelector('.wb-cloud').addEventListener('change',()=>{
     const ev=view3dEvent();
+    if(ev.cloud_key==='crop_marks'){setCropMode(true);return;}
+    setCropMode(false);
     if(ev.cloud_key==='ai_relief'&&!(ARGS.ai3d||{}).available){
       setTimeout(()=>{const b=document.querySelector('.wb-3d-busy');if(b){b.hidden=false;b.textContent='Finding unusual relief… about 10–30 s';}},0);
     }
@@ -294,9 +312,30 @@ function buildTools(){
     button.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[format]}</svg><span>${label}</span>`;
   }
   document.querySelector('.wb-modal-content').appendChild(downloads);
+  cropMarks=new window.CropMarksView(send);
+  toolbar.appendChild(cropMarks.panel);
+  document.querySelector('.wb-modal-close').addEventListener('click',()=>{
+    const modal=document.querySelector('.wb-modal');
+    setCropMode(false);
+    modal.hidden=true;
+    modal.querySelector('iframe').srcdoc='';
+    viewerReady=false;
+    captureRequest=null;
+    clearTimeout(captureTimeout);
+    sync3DButtons();
+  });
   sync3DButtons();
-  const credit=el('<p class="wb-credit">Visualizations computed with <a href="https://github.com/EarthObservation/RVT_py" target="_blank" rel="noopener">RVT_py</a> (Relief Visualization Toolbox, ZRC SAZU and University of Ljubljana).</p>');
-  box.appendChild(credit);
+}
+function setCropMode(active){
+  cropMode=active;
+  const modal=document.querySelector('.wb-modal');
+  modal.classList.toggle('crop-marks-mode',active);
+  document.getElementById('wb-3d-title').textContent=ARGS.crop_marks_only?'Crop Marks':'3D Analysis';
+  if(active){
+    modal.hidden=false;
+    cropMarks.update(ARGS.crop_marks,Boolean(pendingNonce));
+    cropMarks.open(layerBounds(),ARGS.basemap);
+  }else cropMarks.close();
 }
 function fmtMeasure(v){if(typeof v!=='number')return String(v);if(Math.abs(v)>=1000)return v.toLocaleString('en');return Number(v.toPrecision(3)).toString();}
 function renderPrep(){
@@ -352,14 +391,23 @@ function renderSiteInfo(){
 }
 
 function update(){
+  syncMapSize();
   renderSiteInfo();
   for(const box of [messageBox,document.querySelector('.wb-3d-message')]){box.hidden=!ARGS.message;box.textContent=ARGS.message||'';box.classList.toggle('error',ARGS.message_level==='error');}
-  if(pendingNonce&&ARGS.done_nonce===pendingNonce){pendingNonce=null;busy.hidden=true;document.querySelector('.wb-3d-busy').hidden=true;document.querySelectorAll('.wb-run').forEach(b=>b.disabled=false);document.querySelector('.wb-cloud').disabled=false;rvtWorkspace?.setBusy(false);sync3DButtons();}
+  if(pendingNonce&&(ARGS.done_nonce===pendingNonce||ARGS.crop_marks_nonce===pendingNonce)){pendingNonce=null;busy.hidden=true;document.querySelector('.wb-3d-busy').hidden=true;document.querySelectorAll('.wb-run').forEach(b=>b.disabled=false);document.querySelector('.wb-cloud').disabled=false;rvtWorkspace?.setBusy(false);sync3DButtons();}
+  if(cropMode)cropMarks.update(ARGS.crop_marks,Boolean(pendingNonce));
   syncLayers();
+  if(ARGS.crop_revision&&ARGS.crop_revision!==lastCropRevision&&mapReady()){
+    lastCropRevision=ARGS.crop_revision;
+    setCropActive(false);
+    const bounds=layerBounds();
+    if(bounds)map.fitBounds(bounds,{padding:{top:30,bottom:30,left:70,right:document.querySelector('.exact-layer-panel').getBoundingClientRect().width+24},pitch:0,bearing:0,duration:0});
+  }
+  updateCrop();
   renderPrep();
   rvtWorkspace?.update(ARGS.rvt_api,ARGS.message);
   const cloud=document.querySelector('.wb-cloud');
-  cloud.value=ARGS.cloud_key||'original';
+  cloud.value=cropMode?'crop_marks':(ARGS.cloud_key||'original');
   document.querySelector('.wb-3d-ai-legend').hidden=cloud.value!=='ai_relief';
   const profile=(ARGS.tools.cloud_profiles||[]).find(p=>p.id===cloud.value);
   document.querySelector('.wb-cloud-help').textContent=profile?profile.description:'';
@@ -368,6 +416,7 @@ function update(){
   if(dl&&dl.id!==lastDownload){lastDownload=dl.id;const bytes=Uint8Array.from(atob(dl.b64),c=>c.charCodeAt(0));const url=URL.createObjectURL(new Blob([bytes],{type:dl.mime}));const a=document.createElement('a');a.href=url;a.download=dl.filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);showToast(`Saved: ${dl.filename}`);}
   if(ARGS.open3d_request&&ARGS.open3d_request!==lastOpen3dRequest&&!pendingNonce){
     lastOpen3dRequest=ARGS.open3d_request;
+    if(cropMode)setCropMode(false);
     const aiVisible=Boolean(ARGS.ai3d?.available)&&(ARGS.layers||[]).some(layer=>{
       if(!['ai_score','ai_areas'].includes(layer.id))return false;
       const state=shownLayers.get(layer.id)||layer;
@@ -379,7 +428,57 @@ function update(){
   const v3=ARGS.view3d;
   if(v3&&v3.id!==last3d){last3d=v3.id;const m=document.querySelector('.wb-modal');viewerReady=false;sync3DButtons();m.querySelector('iframe').srcdoc=v3.html;m.hidden=false;}
 }
-function init(){rvtWorkspace=new window.RVTWorkspace(send,fit=>{if(!map)return;map.resize();const docked=document.querySelector('.detector-map').classList.contains('rvt-open');const padding={top:24,bottom:24,left:64,right:docked?24:document.querySelector('.exact-layer-panel').getBoundingClientRect().width+24};map.setPadding(padding);if(fit&&layerBounds())map.fitBounds(layerBounds(),{padding,pitch:0,bearing:0,duration:0});});initMap();buildTools();wireControls();renderLayerCards();}
+// the map canvas keeps the size it had when created: follow every change of its container (the frame height is set
+// after the first render, panels open and close), otherwise part of the map stays empty
+function syncMapSize(){if(!map)return;const box=document.getElementById('detectorMap'),cv=map.getCanvas();if(!box||!cv)return;const b=box.getBoundingClientRect(),c=cv.getBoundingClientRect();if(Math.abs(b.height-c.height)>2||Math.abs(b.width-c.width)>2)map.resize();}
+function watchMapSize(){const box=document.getElementById('detectorMap');if(!box||!window.ResizeObserver)return;let pending=false;new ResizeObserver(()=>{if(pending||!map)return;pending=true;requestAnimationFrame(()=>{pending=false;map.resize();});}).observe(box);document.addEventListener('visibilitychange',syncMapSize);window.addEventListener('focus',syncMapSize);setInterval(syncMapSize,1500);}
+function init(){
+  if(ARGS.crop_marks_only){
+    document.body.classList.add('crop-marks-only');
+    build3DTools(ARGS.tools.cloud_profiles);
+    setCropMode(true);
+    return;
+  }
+  rvtWorkspace=new window.RVTWorkspace(send,fit=>{if(!map)return;map.resize();const docked=document.querySelector('.detector-map').classList.contains('rvt-open');const padding={top:24,bottom:24,left:64,right:docked?24:document.querySelector('.exact-layer-panel').getBoundingClientRect().width+24};map.setPadding(padding);if(fit&&layerBounds())map.fitBounds(layerBounds(),{padding,pitch:0,bearing:0,duration:0});});
+  initMap();watchMapSize();buildTools();wireControls();renderLayerCards();
+}
+
+function cropButton(action){return document.querySelector(`[data-act="${action}"]`);}
+function updateCrop(){
+  const count=cropVertices?.length||0;
+  const active=cropVertices!==null;
+  const source=map?.getSource('crop-polygon');
+  cropButton('draw-crop').disabled=Boolean(pendingNonce||!source);
+  cropButton('draw-crop').hidden=active;
+  cropButton('undo-crop').disabled=Boolean(pendingNonce||!count);
+  cropButton('apply-crop').disabled=Boolean(pendingNonce||count<3);
+  cropButton('cancel-crop').disabled=Boolean(pendingNonce);
+  cropButton('destripe').disabled=Boolean(pendingNonce||ARGS.destriped);
+  cropButton('destripe').textContent=ARGS.destriped?'Stripes removed':'Remove stripes';
+  cropButton('destripe').hidden=active;
+  const actions=document.querySelector('.wb-crop-actions');
+  actions.hidden=!active;
+  actions.querySelector('p').textContent=count>=3?`${count} points. Apply the crop or add more points.`:'Click the map to place at least three points.';
+  const features=[];
+  const feature=(type,coordinates)=>({type:'Feature',properties:{},geometry:{type,coordinates}});
+  for(const point of cropVertices||[])features.push(feature('Point',point));
+  if(count===2)features.push(feature('LineString',cropVertices));
+  if(count>=3)features.push(feature('Polygon',[[...cropVertices,cropVertices[0]]]));
+  if(source)source.setData({type:'FeatureCollection',features});
+}
+function setCropActive(active){
+  if(active){setMeasure(false);setCoord(false);map.jumpTo({pitch:0,bearing:0});}
+  cropVertices=active?[]:null;
+  map.getCanvas().style.cursor=active?'crosshair':'';
+  updateCrop();
+}
+function appendCropVertex(location){
+  if(pendingNonce||cropVertices.length>=256)return;
+  const {lng,lat}=location.wrap();
+  if(cropVertices.some(([x,y])=>x===lng&&y===lat))return;
+  cropVertices.push([lng,lat]);
+  updateCrop();
+}
 
 function distanceBetween(a,b){const r=x=>x*Math.PI/180,R=6371000,dLat=r(b[1]-a[1]),dLng=r(b[0]-a[0]);const q=Math.sin(dLat/2)**2+Math.cos(r(a[1]))*Math.cos(r(b[1]))*Math.sin(dLng/2)**2;return R*2*Math.atan2(Math.sqrt(q),Math.sqrt(1-q));}
 function formatDistance(m){return m<1000?`${m<10?m.toFixed(1):Math.round(m)} m`:`${(m/1000).toFixed(2)} km`;}
@@ -414,14 +513,18 @@ async function handleCoordinateClick(e){
 }
 function wireControls(){
   if(!map)return;
+  cropButton('draw-crop').addEventListener('click',()=>setCropActive(true));
+  cropButton('cancel-crop').addEventListener('click',()=>setCropActive(false));
+  cropButton('undo-crop').addEventListener('click',()=>{cropVertices.pop();updateCrop();});
+  cropButton('apply-crop').addEventListener('click',()=>send({action:'crop_terrain',vertices:cropVertices}));
+  cropButton('destripe').addEventListener('click',()=>send({action:'destripe_terrain'}));
   document.querySelector('[data-map-action=zoom-in]').addEventListener('click',()=>map.zoomIn());
   document.querySelector('[data-map-action=zoom-out]').addEventListener('click',()=>map.zoomOut());
-  document.querySelector('[data-map-action=measure]').addEventListener('click',()=>setMeasure(!measurementActive));
-  document.querySelector('[data-map-action=coordinates]').addEventListener('click',()=>setCoord(!coordinateActive));
+  document.querySelector('[data-map-action=measure]').addEventListener('click',()=>{if(cropVertices&&!pendingNonce)setCropActive(false);if(!cropVertices)setMeasure(!measurementActive);});
+  document.querySelector('[data-map-action=coordinates]').addEventListener('click',()=>{if(cropVertices&&!pendingNonce)setCropActive(false);if(!cropVertices)setCoord(!coordinateActive);});
   const tb=document.querySelector('.terrain-toggle');const label=()=>{tb.querySelector('small').textContent=terrainEnabled?'Relief on':'Flat view';};
   tb.addEventListener('click',()=>{terrainEnabled=!terrainEnabled;map.setTerrain(terrainEnabled?{source:'terrain',exaggeration:1.35}:null);map.easeTo({pitch:terrainEnabled?50:0,bearing:terrainEnabled?-12:0,duration:700});label();});
   document.querySelector('.panel-handle').addEventListener('click',ev=>{const c=document.querySelector('.detector-map').classList.toggle('panel-collapsed');ev.currentTarget.textContent=c?'‹':'›';ev.currentTarget.title=c?'Show tools':'Hide tools';ev.currentTarget.setAttribute('aria-expanded',String(!c));});
   document.querySelector('.map-fullscreen').addEventListener('click',()=>{const e=document.querySelector('.detector-map');if(!document.fullscreenElement&&e.requestFullscreen)e.requestFullscreen();else if(document.exitFullscreen)document.exitFullscreen();setTimeout(()=>map.resize(),300);});
-  document.querySelector('.wb-modal-close').addEventListener('click',()=>{const m=document.querySelector('.wb-modal');m.hidden=true;m.querySelector('iframe').srcdoc='';viewerReady=false;captureRequest=null;clearTimeout(captureTimeout);sync3DButtons();});
 }
 })();

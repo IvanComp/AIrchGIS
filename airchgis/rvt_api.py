@@ -195,6 +195,14 @@ class RVTWorkspace:
         self.current_run = self.folder
         self.last_operation = None
 
+    def replace_terrain(self, dem, profile, resolution, input_file):
+        self.active_dem = dem
+        self.active_profile = dict(profile)
+        self.active_res = resolution
+        self.input_file = Path(input_file)
+        self.add("Terrain", dem.copy(), "terrain")
+        self.add("Terrain GeoTIFF", self.input_file, "terrain_file")
+
     def add(self, label, value, key=None):
         if key is None:
             self.counter += 1

@@ -97,7 +97,7 @@ def _read(path):
     import rasterio
 
     with rasterio.open(path) as src:
-        arr = src.read(1).astype(np.float32)
+        arr = src.read(1).astype(np.float32, copy=False)
         profile = src.profile.copy()
         nodata = src.nodata
     if nodata is not None:
@@ -112,7 +112,7 @@ def _write(path, arr, profile):
     path.parent.mkdir(parents=True, exist_ok=True)
     prof = profile.copy()
     prof.update(driver="GTiff", dtype="float32", count=1, nodata=-9999.0, compress="deflate")
-    out = np.where(np.isfinite(arr), arr, -9999.0).astype(np.float32)
+    out = np.where(np.isfinite(arr), arr, -9999.0).astype(np.float32, copy=False)
     with rasterio.open(path, "w", **prof) as dst:
         dst.write(out, 1)
     return str(path)

@@ -35,7 +35,6 @@ UC = ROOT / "airchgis" / "data" / "use_cases"
 CASES = {
     "UC1": ("Colle San Mauro", UC / "colle_san_mauro" / "colle_san_mauro_DTM.tif"),
     "UC2": ("Castello di Montedoglio", UC / "castello_montedoglio" / "castello_montedoglio_DTM.tif"),
-    "UC3": ("Housesteads", UC / "housesteads" / "Housesteads_EA_DTM_1m.tif"),
 }
 WIDTH = 5.0
 plt.rcParams.update({"font.size": 8, "axes.titlesize": 9})
@@ -143,7 +142,7 @@ def method_diagram():
              ("RVT views", "SVF, openness ±,\nSLRM, slope, DoG"),
              ("Usual relief", "local standardization,\nrobust Gaussian"),
              ("Score", "Mahalanobis\ndistance"),
-             ("Structures", "rings, hilltop bands,\nlines, compact"),
+             ("Structures", "rings, hilltop bands,\nenclosures, lines"),
              ("Priorities", "u·(1+g),\none sentence each")]
     fig, ax = plt.subplots(figsize=(7.2, 1.25))
     ax.set_xlim(0, len(steps))
@@ -188,7 +187,7 @@ def main():
     first = None
     for key, (name, path) in CASES.items():
         r = use_case_figure(key, name, path, stats)
-        if key == "UC3":
+        if key == "UC1":
             first = r
         print(key, json.dumps(stats[key])[:300])
     render_modes_figure(*first)

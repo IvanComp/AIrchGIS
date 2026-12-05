@@ -71,7 +71,7 @@ The docked **RVT workspace** keeps the map visible while changing parameters. Li
 
 | Control | Behavior |
 |---|---|
-| **View** | Original, Cloud 1 (points), Cloud 2 (surface, wireframe and points), Cloud 3 (enhanced local relief), or AI Relief |
+| **View** | Original, Cloud 1 (points), Cloud 2 (surface, wireframe and points), Cloud 3 (enhanced local relief), AI Relief, or Crop Marks |
 | **Relief view** | Live opacity from 100% relief to 0% satellite imagery draped on the same terrain |
 | **Elevation color** | 0–100%, initially **35%**: adds height-based tint while preserving the grayscale relief luminance; 0% is grayscale. Available in the elevation views, separate from AI Relief scores. |
 | **Contrast** | 0–100%, initially **65%** |
@@ -79,6 +79,8 @@ The docked **RVT workspace** keeps the map visible while changing parameters. Li
 | **Vertical Boost** | Initially **×1**, preserving true proportions; adjustable up to the terrain's **Auto** value |
 
 Satellite imagery follows the terrain grid and is clipped to its valid triangles. NoData areas are omitted, and the background stays transparent. Cloud 3 enhances local relief and therefore changes displayed elevations; original terrain elevations remain available for data export.
+
+**Crop Marks** looks for narrow, aligned traces within a selected field. Draw the field, add dated images or use the available open AGEA coverage, then switch images to inspect the trace fragments supported by each date. You can open Crop Marks from Home without loading a terrain model.
 
 <p align="center">
   <img src="docs/assets/screenshot-3d.png" alt="AI Relief in the 3D viewer, with anomaly labels beside their markers, settings on the right and export icons below" width="1000">
@@ -154,7 +156,7 @@ Three terrains are available on the upload screen:
 |---|---|
 | 🇮🇹 **Colle San Mauro, L'Aquila, Italy** | One 1000 × 1000 DTM tile supplied by the user |
 | 🇮🇹 **Castello di Montedoglio, Sansepolcro, Italy** | Two adjacent DTM tiles, mosaicked into 2000 × 1000 cells without resampling |
-| 🇬🇧 **Housesteads Roman Fort, Northumberland, UK** | Environment Agency native 1 m DTM, under OGL v3.0 |
+| 🇮🇹 **Monte Cerro, L’Aquila, Italy** | MASE LiDAR-derived terrain supplied by the user |
 
 The Italian datasets retain their original EPSG:4326 grid at 0.00001° spacing and their NoData values. The app converts them to metric coordinates on load. Each dataset has a `provenance.json` recording source files, processing and checksums. A data license was not included in the supplied Italian archives. The archived Vaassen resolution-test rasters remain under `airchgis/data/use_cases/vaassen/`.
 

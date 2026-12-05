@@ -76,7 +76,6 @@ def render_navbar():
                         st.session_state.as_use_case_path = str(case["path"])
                         st.session_state.as_active_tool = "RVT"
                         st.session_state.as_wb = None
-                        st.session_state.as_wb_data = None
                         st.rerun()
     st.markdown('<div class="as-nav-rule"></div>', unsafe_allow_html=True)
     return tool

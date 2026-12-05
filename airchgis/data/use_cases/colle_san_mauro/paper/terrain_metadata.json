@@ -2,7 +2,7 @@
   "case": "Colle San Mauro, L'Aquila, Italy",
   "app_case_id": "colle_san_mauro",
   "input": "airchgis/data/use_cases/colle_san_mauro/colle_san_mauro_DTM.tif",
-  "input_sha256": "1528a4f4fade567258744ede649cfaa8bdb29045639bc6df20a6061e3f963128",
+  "input_sha256": "56e9f36d33129dd2604ab31e4f0c675a6f1a765dd265d2708457e4d5437abe24",
   "native_grid": {
     "crs": "EPSG:4326",
     "shape_rows_columns": [
@@ -22,8 +22,8 @@
     "nodata": "-9999.0",
     "valid_cells": 638637,
     "elevation_min_max": [
-      676.6010131835938,
-      941.3619995117188
+      676.6089477539062,
+      941.4020385742188
     ]
   },
   "figure_grid": {
@@ -47,6 +47,7 @@
     "valid_cells": 610996
   },
   "processing": {
+    "source_destripe": "Native grid retained; adjacent tiles mosaicked without resampling; original NoData retained; lossless compression. Reprojected to metric coordinates by the app on load. Regular stripes from the source grid removed with the app's Fourier destripe filter (airchgis/terrain/destripe.py); 99% of cells changed by less than 30 cm.",
     "geographic_inputs": "App to_metric: bilinear reprojection to local UTM; projected inputs retained.",
     "void_handling": "Nearest finite fill for derivatives only; original metric NoData mask restored before plotting.",
     "hillshade": {
@@ -67,10 +68,10 @@
     "rvt-py": "2.2.3"
   },
   "code": {
-    "git_head": "c9d154db7b96f39e3706082bd08c0f9c66516a06",
+    "git_head": "ffd37bcd536f978b121919151982f7bc37d613c7",
     "dirty_checkout": true,
-    "script_sha256": "574f70c00b8a37f83e0c1b60462635db5125833a30dcf250f2c1d615ca345060",
-    "metric_preparation_sha256": "5bb03e6de67aa9759bd120a3741ab3aec37029ad9974297041968e368d1cd14c",
-    "fill_implementation_sha256": "55e59f726506ba8643819541dfb392f33fb4cce3b8b087c71970e6a9b0abcf29"
+    "script_sha256": "f854fa5bedce7a52767488fc5a6256e5a5ddcad5b74a219f96f515b23557eb56",
+    "metric_preparation_sha256": "5aca90b2b418191d3d55d9a01478fa5ed81f69ad56e8dc9615fe2007e0f2ed1c",
+    "fill_implementation_sha256": "99503901af21270f534c7170426d23fa63fbd6e6bb2fb0512cc801ba9b7a4a53"
   }
 }

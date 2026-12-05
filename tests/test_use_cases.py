@@ -4,6 +4,7 @@ import unittest
 
 import numpy as np
 import rasterio
+from rasterio.warp import transform
 from streamlit.testing.v1 import AppTest
 
 from airchgis.use_cases import CASES, FOLDER
@@ -36,36 +37,6 @@ class UseCaseTests(unittest.TestCase):
             np.divide(np.nansum(block, axis=(1, 3), dtype=np.float64), count, out=expected, where=count > 0)
             np.testing.assert_allclose(derived[:200 // factor, :200 // factor], expected, rtol=1e-6, equal_nan=True)
 
-    def test_english_reference_is_native_one_metre(self):
-        case = next(c for c in CASES if c["id"] == "england_1")
-        metadata = json.loads((case["path"].parent / "provenance.json").read_text())
-        self.assertTrue(metadata["native"])
-        self.assertEqual(hashlib.sha256(case["path"].read_bytes()).hexdigest(), metadata["sha256"])
-        with rasterio.open(case["path"]) as src:
-            self.assertEqual(src.res, (1., 1.))
-            self.assertEqual(src.crs.to_epsg(), 27700)
-            self.assertEqual(src.shape, (1000, 1000))
-            self.assertEqual(src.read(1, masked=True).count(), 1000000)
-            from pyproj import Transformer
-
-            site = metadata["site_location"]
-            x, y = Transformer.from_crs(4326, src.crs, always_xy=True).transform(site["longitude"], site["latitude"])
-            row, col = src.index(x, y)
-            self.assertTrue(150 < row < 850 and 150 < col < 850)
-            self.assertIn("Housesteads", case["label"])
-
-    def test_use_case_button_opens_real_terrain(self):
-        app = AppTest.from_file(APP, default_timeout=120).run()
-        for case in CASES:
-            self.assertEqual(app.button(key="as_case_" + case["id"]).disabled, case.get("disabled", False))
-        app.button(key="as_case_england_1").click().run()
-        self.assertFalse(app.exception)
-        wb = app.session_state["as_wb"]
-        self.assertEqual(wb.dem.shape, (1000, 1000))
-        self.assertEqual(wb.res, 1.)
-        self.assertTrue(wb.layers)
-        self.assertEqual(str(wb.crs), "EPSG:27700")
-
     def test_italian_cases_open_georeferenced_terrain_with_references(self):
         for case in CASES[:2]:
             with self.subTest(case=case["id"]):
@@ -84,6 +55,33 @@ class UseCaseTests(unittest.TestCase):
                 self.assertEqual(wb.use_case["label"], case["label"])
                 self.assertTrue(wb.use_case["references"][0]["url"].startswith("https://"))
                 self.assertEqual(wb.use_case["summary"], case["summary"])
+
+    def test_monte_cerro_opens_mosaic_with_source_coverage(self):
+        case = next(c for c in CASES if c["id"] == "monte_cerro")
+        path = case["path"]
+        metadata = json.loads((path.parent / "provenance.json").read_text())
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), metadata["sha256"])
+        self.assertEqual(len(metadata["tiles"]), 7)
+        with rasterio.open(path) as src:
+            self.assertEqual(src.crs.to_epsg(), 32633)
+            self.assertEqual(list(src.shape), metadata["shape"])
+            self.assertAlmostEqual(src.res[0], metadata["resolution_m"][0])
+            self.assertEqual(src.nodata, -9999)
+            self.assertTrue(src.read(1, masked=True).mask.any())
+            x, y = transform("EPSG:4326", src.crs, [13.50738], [42.29359])
+            self.assertNotEqual(next(src.sample([(x[0], y[0])]))[0], src.nodata)
+
+        app = AppTest.from_file(APP, default_timeout=120).run()
+        for listed_case in CASES:
+            self.assertFalse(app.button(key="as_case_" + listed_case["id"]).disabled)
+        self.assertFalse(any(button.key == "as_case_england_1" for button in app.button))
+        app.button(key="as_case_monte_cerro").click().run()
+        self.assertFalse(app.exception)
+        wb = app.session_state["as_wb"]
+        self.assertTrue(wb.crs.is_projected)
+        self.assertTrue(wb.layers)
+        self.assertEqual(wb.use_case["label"], case["label"])
+        self.assertEqual(wb.use_case["references"], case["references"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,42 @@
+{
+  "source": "Ministero dell'Ambiente e della Sicurezza Energetica (MASE), SIM, PST2 / LIDAR_2014, abruzzo_griglia_1x1_dtm",
+  "source_metadata_record": "urn:li:dataset:(urn:li:dataPlatform:postgres,gis.pst.abruzzo_griglia_1x1_dtm,PROD)@sim_catalog",
+  "archive": "e8684eb1e828408ab91fcf29046f8bae_dtm_1x1_0.zip",
+  "archive_sha256": "b837ce93766acf8f481d5631c1093046875f9183ca2bb87e7f69ea18896b0a24",
+  "tiles": [
+    "abruzzo_140_D42281350_0101_DTM.tiff",
+    "abruzzo_140_D42281351_0101_DTM.tiff",
+    "abruzzo_140_D42281352_0101_DTM.tiff",
+    "abruzzo_140_D42291349_0101_DTM.tiff",
+    "abruzzo_140_D42291350_0101_DTM.tiff",
+    "abruzzo_140_D42291351_0101_DTM.tiff",
+    "abruzzo_140_D42291352_0101_DTM.tiff"
+  ],
+  "tile_selection_csv": "idSessione;canale;prodotto;layer;fid;tavola;regione;contratto;orientation\r\ne8684eb1e828408ab91fcf29046f8bae;PST2;LIDAR_2014;dtm_1x1;195427;D42291349_0101;Abruzzo;140;\r\ne8684eb1e828408ab91fcf29046f8bae;PST2;LIDAR_2014;dtm_1x1;195428;D42291350_0101;Abruzzo;140;\r\ne8684eb1e828408ab91fcf29046f8bae;PST2;LIDAR_2014;dtm_1x1;195429;D42291351_0101;Abruzzo;140;\r\ne8684eb1e828408ab91fcf29046f8bae;PST2;LIDAR_2014;dtm_1x1;195430;D42291352_0101;Abruzzo;140;\r\ne8684eb1e828408ab91fcf29046f8bae;PST2;LIDAR_2014;dtm_1x1;195713;D42281350_0101;Abruzzo;140;\r\ne8684eb1e828408ab91fcf29046f8bae;PST2;LIDAR_2014;dtm_1x1;195714;D42281351_0101;Abruzzo;140;\r\ne8684eb1e828408ab91fcf29046f8bae;PST2;LIDAR_2014;dtm_1x1;195715;D42281352_0101;Abruzzo;140;\r\n",
+  "license": "The supplied metadata lists an open data keyword but gives no explicit licence.",
+  "crs": "EPSG:32633",
+  "resolution_m": [
+    0.8891467578049389,
+    0.8891467578049389
+  ],
+  "shape": [
+    1064,
+    2438
+  ],
+  "bounds_wgs84": [
+    13.498057504141839,
+    42.28908205984148,
+    13.52454529379009,
+    42.2979408313284
+  ],
+  "nodata": -9999.0,
+  "processing": "Seven source tiles mosaicked on their original grid without resampling, then reprojected by the app to WGS 84 / UTM zone 33N (0.889 m cells) and cropped to a polygon drawn around the settlement. Source NoData and cells outside the polygon are NoData. Lossless compression. Regular stripes from the source grid removed with the app's Fourier destripe filter (airchgis/terrain/destripe.py); 99% of cells changed by less than 22 cm.",
+  "sha256": "e386d660b57508ad9c1fd3f8a224ba69e9a0ee5fadf17d0b7fcc9c633ecaa0b4",
+  "bounds_utm33n": [
+    376192.59150239715,
+    4682965.362224226,
+    378360.3312979256,
+    4683911.41437453
+  ],
+  "sha256_before_destripe": "3f78d2ef9bede5e476328c73ec372e976b3e9ddd6ecaad155ea27f4771f0bff9"
+}

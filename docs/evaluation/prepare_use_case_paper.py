@@ -74,6 +74,7 @@ def build(case):
                         "cell_size_m": [res_x, res_y], "affine": list(transform)[:6],
                         "valid_cells": int(np.isfinite(dem).sum())},
         "processing": {
+            "source_destripe": json.loads((source.parent / "provenance.json").read_text()).get("processing", ""),
             "geographic_inputs": "App to_metric: bilinear reprojection to local UTM; projected inputs retained.",
             "void_handling": "Nearest finite fill for derivatives only; original metric NoData mask restored before plotting.",
             "hillshade": {"azimuth_degrees": [315, 45], "sun_altitude_degrees": 35, "vertical_factor": 1},
@@ -93,7 +94,8 @@ def build(case):
         "with illumination azimuths 315° and 45°, respectively, both at a solar altitude of 35° "
         "and vertical factor 1. White areas indicate missing survey data. Coordinates are offsets "
         "from the south-west corner of the metric raster. Geographic inputs were reprojected "
-        "using bilinear interpolation; the supplied source DTM was not modified. These panels "
+        "using bilinear interpolation. Regular stripes left by the source grid were removed from the "
+        "supplied DTM beforehand with the app's Fourier destripe filter (see source provenance). These panels "
         "illustrate the effect of illumination direction and do not establish archaeological interpretations. "
         "See [processing metadata](../terrain_metadata.json) and "
         "[source provenance](../../provenance.json) for settings and attribution.\n"

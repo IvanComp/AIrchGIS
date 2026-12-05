@@ -679,10 +679,10 @@ div[data-testid="stButton"] > button:disabled::after { display: none; }
 }
 
 
-.st-key-nav_guide button[kind] { min-height: 46px; background: rgba(212,175,55,.04); border: 0; border-bottom: 2px solid #a77935; border-radius: 7px 7px 0 0; color: var(--as-gold-300); font-weight: 500; box-shadow: none; }
-.st-key-nav_guide button[kind]:hover { background: rgba(212,175,55,.1); border-color: var(--as-gold-300); box-shadow: 0 8px 18px -16px #ffe9a8; transform: none; }
-.st-key-nav_guide button[kind]::after { display: none; }
-.st-key-nav_guide button[kind="primary"] { background: rgba(212,175,55,.13); border-color: var(--as-gold-300); }
+:is(.st-key-nav_guide,.st-key-nav_crop) button[kind] { min-height: 46px; background: rgba(212,175,55,.04); border: 0; border-bottom: 2px solid #a77935; border-radius: 7px 7px 0 0; color: var(--as-gold-300); font-weight: 500; box-shadow: none; }
+:is(.st-key-nav_guide,.st-key-nav_crop) button[kind]:hover { background: rgba(212,175,55,.1); border-color: var(--as-gold-300); box-shadow: 0 8px 18px -16px #ffe9a8; transform: none; }
+:is(.st-key-nav_guide,.st-key-nav_crop) button[kind]::after { display: none; }
+:is(.st-key-nav_guide,.st-key-nav_crop) button[kind="primary"] { background: rgba(212,175,55,.13); border-color: var(--as-gold-300); }
 .st-key-nav_cases { padding: .5rem .75rem .6rem; border: 1px solid rgba(167,121,53,.38); background: linear-gradient(140deg,rgba(48,32,20,.65),rgba(25,17,11,.5)); border-radius: 12px; }
 .st-key-nav_cases > div { gap: .5rem; }
 .as-cases-heading { display: flex; align-items: center; gap: .85rem; line-height: 1.4; margin: 0 0 .35rem; padding: 0 .1rem; }
@@ -729,11 +729,12 @@ div[data-testid="stButton"] > button:disabled::after { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .as-upload-steps::after { animation: none; background-position: center; } }
 .st-key-nav_cases button[kind] p { white-space: normal; line-height: 1.3; font-size: .72rem; }
-.st-key-nav_guide button[kind] { padding-inline: .5rem; }
-.st-key-nav_guide button[kind] p { white-space: nowrap; font-size: .78rem; }
+:is(.st-key-nav_guide,.st-key-nav_crop) button[kind] { padding-inline: .5rem; }
+:is(.st-key-nav_guide,.st-key-nav_crop) button[kind] p { white-space: nowrap; font-size: .78rem; }
 .stApp a.as-source-link { box-sizing: border-box; width: 100%; min-height: 46px; display: flex; align-items: center; justify-content: center; gap: 8px; padding: .5rem; background: rgba(212,175,55,.04); border: 0; border-bottom: 2px solid #a77935; border-radius: 7px 7px 0 0; color: var(--as-gold-300); text-decoration: none; font-size: .78rem; font-weight: 500; white-space: nowrap; }
 .st-key-home_references a.as-source-link { width: fit-content; padding-inline: 1rem; }
-.st-key-home_references .st-key-nav_guide button[kind] { padding-inline: 1rem; }
+.st-key-home_references :is(.st-key-nav_guide,.st-key-nav_crop) button[kind] { padding-inline: 1rem; }
+.st-key-nav_crop button[kind] p::after { content: "Beta"; display: inline-block; margin-left: 6px; padding: 1px 6px; border: 1px solid var(--as-gold-500); border-radius: 999px; color: var(--as-gold-400); font-size: .62rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; vertical-align: middle; line-height: 1.3; }
 .stApp a.as-source-link svg { width: 17px; height: 17px; flex: 0 0 17px; }
 .stApp a.as-source-link:hover { color: var(--as-gold-300); background: rgba(212,175,55,.1); border-color: var(--as-gold-300); box-shadow: 0 8px 18px -16px #ffe9a8; }
 .stApp a.as-source-link:focus-visible { outline: 2px solid var(--as-gold-300); outline-offset: 3px; }
@@ -758,3 +759,8 @@ def render_reference_links():
                     st.session_state.as_active_tool = "Help"
                     st.rerun()
             st.markdown(source_code_markup(), unsafe_allow_html=True, width="content")
+            with st.container(key="nav_crop", width="content"):
+                if st.button("Crop Marks", key="as_open_crop_marks", icon=":material/satellite_alt:", width="content",
+                             help="Beta: this feature is still experimental"):
+                    st.session_state.as_crop_marks_only = True
+                    st.rerun()

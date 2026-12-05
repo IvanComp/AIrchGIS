@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+from math import isfinite
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -107,7 +108,7 @@ def georeference(array, transform, crs, layer_id, name, description="", cmap="gr
 def elevation_grid(dem, transform, crs, side=DEM_SIDE):
 
     (dst,), bounds = _to_lonlat([np.asarray(dem, dtype=np.float32)], transform, crs, max_side=side)
-    vals = [None if not np.isfinite(v) else round(float(v), 2) for v in dst.ravel()]
+    vals = [round(v, 2) if isfinite(v) else None for v in map(float, dst.ravel())]
     return {"width": int(dst.shape[1]), "height": int(dst.shape[0]), "bounds": bounds, "values": vals}
 
 

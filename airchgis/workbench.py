@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import base64
+import json
+import math
+from copy import copy
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -74,6 +77,7 @@ class Workbench:
         self.base = (np.asarray(dem, dtype=np.float32), transform, crs, dict(profile))
         self.base_steps = steps
         self.base_path = None
+        self.destriped = False
         self.set_dem(*self.base)
 
     def set_dem(self, dem, transform, crs, profile):
@@ -133,7 +137,8 @@ class Workbench:
         return {"layers": [layer for layer in self.layers if layer["id"] != "ai_excluded"], "message": self.message if self.message_level in {"warning", "error"} else "", "message_level": self.message_level, "details": self.details, "download": self.download,
                 "view3d": self.view3d, "prep": self.prep_view(), "resolution": self.resolution, "cloud_key": self.cloud_key, "done_nonce": self.done_nonce, "tools": tools, "name": self.name,
                 "elevation": self.elevation(), "sites": bool(self.sites), "ai": self.ai, "ai3d": {**self.ai3d, "available": self.ai_result is not None},
-                "rvt_api": self.rvt_workspace.snapshot() if self.rvt_workspace is not None else None}
+                "rvt_api": self.rvt_workspace.snapshot() if self.rvt_workspace is not None else None,
+                "crop_revision": getattr(self, "crop_revision", None), "destriped": getattr(self, "destriped", False)}
 
     def prep_view(self):
         p = dict(self.prep)
@@ -191,7 +196,7 @@ def write_raster(arr, profile, crs, path):
     prof.update(driver="GTiff", count=1, dtype="float32", nodata=-9999.0, crs=crs or prof.get("crs"), compress="deflate",
                 height=a.shape[0], width=a.shape[1])
     with rasterio.open(path, "w", **prof) as dst:
-        dst.write(np.where(np.isfinite(a), a, -9999.0).astype(np.float32), 1)
+        dst.write(np.where(np.isfinite(a), a, -9999.0), 1)
     return path
 
 
@@ -199,7 +204,7 @@ def read_raster(path):
     import rasterio
 
     with rasterio.open(path) as src:
-        a = src.read(1).astype(np.float32)
+        a = src.read(1).astype(np.float32, copy=False)
         if src.nodata is not None:
             a[a == src.nodata] = np.nan
     return a
@@ -246,6 +251,91 @@ def run_preparation(wb, fill_voids=True, cell_m=0.0):
     wb.message = f"Terrain prepared: {wb.dem.shape[1]} × {wb.dem.shape[0]} cells of {wb.res:.2f} m."
 
 
+def crop_terrain(wb, vertices):
+    import rasterio
+
+    from airchgis.gis.tools import run_tool
+    from airchgis.preprocess import step
+
+    if not isinstance(vertices, list) or not 3 <= len(vertices) <= 256:
+        raise ValueError("Draw a polygon with 3 to 256 points.")
+    if not all(isinstance(p, list) and len(p) == 2 and
+               all(isinstance(v, (int, float)) and math.isfinite(v) for v in p) and
+               -180 <= p[0] <= 180 and -90 <= p[1] <= 90 for p in vertices):
+        raise ValueError("The crop polygon contains invalid coordinates.")
+    if len({tuple(p) for p in vertices}) != len(vertices):
+        raise ValueError("Each point of the crop polygon must be distinct.")
+
+    revision = uuid4().hex
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    aoi = OUT_DIR / f"{wb.name}_crop_{revision}.geojson"
+    aoi.write_text(json.dumps({"type": "Polygon", "coordinates": [vertices + [vertices[0]]]}), encoding="utf-8")
+    cropped = copy(wb)
+    cropped.log = copy(wb.log)
+    cropped.log.steps = wb.log.steps.copy()
+    out = run_tool("clip_raster_to_aoi", log=cropped.log, prefer="native", input=wb.input_path(),
+                   aoi=str(aoi), output=str(aoi.with_suffix(".tif")))["outputs"]["output"]
+    with rasterio.open(out) as src:
+        dem = src.read(1, masked=True).filled(np.nan)
+        transform, crs, profile = src.transform, src.crs, src.profile.copy()
+    if min(dem.shape) < 3 or not np.isfinite(dem).any():
+        raise ValueError("Draw a larger polygon over an area with terrain data.")
+
+    cropped.set_dem(dem, transform, crs, profile)
+    cropped.base = (dem, transform, crs, profile)
+    cropped.base_path = cropped.src_path = out
+    cropped.base_steps = wb.prep_view()["steps"] + [
+        step("crop", f"Terrain cropped to the polygon drawn on the map ({dem.shape[1]} × {dem.shape[0]} cells).")
+    ]
+    cropped.prep = {"steps": [], "params": {"fill_voids": False, "cell_m": 0.0}}
+    cropped.source = {**wb.source, "kind": "raster"}
+    cropped.details, cropped.resolution = {}, None
+    run_relief(cropped, None, "Hillshade", 315, replace=True)
+    if cropped.rvt_workspace is not None:
+        cropped.rvt_workspace = copy(cropped.rvt_workspace)
+        cropped.rvt_workspace.items = cropped.rvt_workspace.items.copy()
+        cropped.rvt_workspace.replace_terrain(dem, profile, cropped.res, out)
+    cropped.crop_revision = revision
+    cropped.message = "Terrain cropped."
+    wb.__dict__.update(cropped.__dict__)
+
+
+def destripe_terrain(wb):
+    from airchgis.preprocess import step
+    from airchgis.terrain.destripe import destripe
+
+    if getattr(wb, "destriped", False):
+        raise ValueError("Stripes have already been removed from this terrain.")
+    dem, info = destripe(wb.dem)
+    if not info["peaks"]:
+        wb.message = "No regular stripes found in this terrain; nothing changed."
+        return
+    changed = np.abs(dem - wb.dem)
+    steps = wb.prep_view()["steps"] + [
+        step("destripe", "Regular stripes from the source grid removed with a Fourier filter "
+                         f"(median change {np.nanmedian(changed) * 100:.1f} cm, 99% of cells within "
+                         f"{np.nanpercentile(changed, 99) * 100:.0f} cm).")
+    ]
+    transform, crs, profile = wb.transform, wb.crs, dict(wb.profile)
+    out = write_raster(dem, profile, crs, OUT_DIR / f"{wb.name}_destriped_{uuid4().hex}.tif")
+    old_rvt = wb.rvt_workspace
+    keep = {k: getattr(wb, k) for k in ("crop_revision",) if hasattr(wb, k)}
+    wb.set_dem(dem, transform, crs, profile)
+    wb.base = (wb.dem, transform, crs, profile)
+    wb.base_path = wb.src_path = str(out)
+    wb.base_steps = steps
+    wb.prep = {"steps": [], "params": {"fill_voids": False, "cell_m": 0.0}}
+    wb.details, wb.resolution = {}, None
+    run_relief(wb, None, "Hillshade", 315, replace=True)
+    if old_rvt is not None:
+        wb.rvt_workspace = copy(old_rvt)
+        wb.rvt_workspace.items = old_rvt.items.copy()
+        wb.rvt_workspace.replace_terrain(wb.dem, wb.profile, wb.res, out)
+    wb.__dict__.update(keep)
+    wb.destriped = True
+    wb.message = "Stripes removed from the terrain."
+
+
 def run_regrid(wb, method="tin", cell_m=0.0, ground_only=True, remove_outliers=True, fill_voids=True):
     """Grid the point cloud again with other choices, then prepare the terrain."""
     from airchgis.gis.tools import run_tool
@@ -259,7 +349,7 @@ def run_regrid(wb, method="tin", cell_m=0.0, ground_only=True, remove_outliers=T
     import rasterio
 
     with rasterio.open(out["output"]) as src:
-        dem = src.read(1).astype(np.float32)
+        dem = src.read(1).astype(np.float32, copy=False)
         dem[dem == -9999.0] = np.nan
         wb.harmonize(dem, src.transform, src.crs, src.profile.copy())
     wb.prep["source_steps"] = out["steps"]
@@ -295,7 +385,7 @@ def run_relief(wb, core, method, value, compute=None, replace=False):
     import rasterio
 
     with rasterio.open(out["output"]) as src:
-        arr = src.read().astype(np.float32)
+        arr = src.read().astype(np.float32, copy=False)
     label = method if value is None else f"{method} ({value:g})"
     if out["bands"] == 1:
         a = arr[0]
@@ -460,8 +550,9 @@ AI_SCORE_RANGE = (2.0, 9.0)
 
 
 # outline colours by kind of priority (values of the tab10 colour map over 0..9)
-AI_KIND_CODES = {"ring": 1, "line": 2, "compact": 3, "hilltop bands": 4, "straight line": 7}
+AI_KIND_CODES = {"ring": 1, "line": 2, "compact": 3, "hilltop bands": 4, "enclosure": 5, "straight line": 7}
 AI_KIND_COLOURS = {"ring": "#ff7f0e", "line": "#2ca02c", "compact": "#d62728", "hilltop bands": "#9467bd",
+                   "enclosure": "#8c564b",
                    "straight line": "#7f7f7f"}
 
 
@@ -509,9 +600,9 @@ def run_unusual_relief(wb, width=5.0, sensitivity="medium", seed=0, compare=True
     codes = np.zeros(labels.shape, dtype=np.float32)
     for lab_id, code in kind_of.items():
         codes[labels == lab_id] = code
-    wb.add_layer("ai_areas", "Priorities to check (AI)", "Outlines by kind: orange = ring or concentric bands, purple = bands around a hilltop, green = "
+    wb.add_layer("ai_areas", "Priorities to check (AI)", "Outlines by kind: orange = ring or concentric bands, purple = bands around a hilltop, brown = enclosure, green = "
                  "curved line, red = compact form, grey = long straight line (often modern). Numbered as in the list.",
-                 np.where(outline | (labels > 0) & ((codes == 1) | (codes == 4)), codes, np.nan), opacity=1.0, cmap="tab10",
+                 np.where(outline | (labels > 0) & ((codes == 1) | (codes == 4) | (codes == 5)), codes, np.nan), opacity=1.0, cmap="tab10",
                  hide_others=False, display_range=(0, 9))
     lonlat = _to_lonlat_points([(a["x"], a["y"]) for a in areas], wb.crs)
     wb.ai = {"note": out["note"], "width": width, "sensitivity": params["sensitivity"], "seed": params["seed"],
@@ -640,6 +731,10 @@ def handle_event(wb, event, compute=None, core=None, view3d=None):
             wb.message = "3D view of your terrain: drag to rotate, scroll to zoom. Close it with ×."
         elif action == "prepare":
             run_preparation(wb, event.get("fill_voids", True), event.get("cell_m", 0.0))
+        elif action == "crop_terrain":
+            crop_terrain(wb, event.get("vertices"))
+        elif action == "destripe_terrain":
+            destripe_terrain(wb)
         elif action == "regrid":
             run_regrid(wb, **{k: event[k] for k in ("method", "cell_m", "ground_only", "remove_outliers", "fill_voids") if k in event})
         elif action == "resolution":
